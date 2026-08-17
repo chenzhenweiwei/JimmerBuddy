@@ -1,6 +1,5 @@
 package cn.enaium.jimmer.buddy.extensions.editor
 
-import cn.enaium.jimmer.buddy.utility.hasImmutableAnnotation
 import cn.enaium.jimmer.buddy.utility.hasImmutableAnnotationBySyntax
 import com.intellij.ide.highlighter.JavaFileType
 import com.intellij.openapi.fileEditor.FileEditor
@@ -27,7 +26,7 @@ class ImmutableEditorProvider : FileEditorProvider, DumbAware {
     ): Boolean {
         return when (file.fileType) {
             is JavaFileType -> {
-                file.toPsiFile(project)?.getChildOfType<PsiClass>()?.hasImmutableAnnotation() == true
+                file.toPsiFile(project)?.getChildOfType<PsiClass>()?.hasImmutableAnnotationBySyntax() == true
             }
 
             is KotlinFileType -> {

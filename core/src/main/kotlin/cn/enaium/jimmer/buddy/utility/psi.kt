@@ -99,6 +99,23 @@ fun PsiClass.hasImmutableAnnotation(): Boolean {
     return this.hasAnnotation(Immutable::class, Entity::class, MappedSuperclass::class, Embeddable::class)
 }
 
+fun PsiClass.hasImmutableAnnotationBySyntax(): Boolean {
+    val immutableAnnotationNames = setOf(
+        Immutable::class.qualifiedName,
+        Entity::class.qualifiedName,
+        MappedSuperclass::class.qualifiedName,
+        Embeddable::class.qualifiedName,
+        Immutable::class.simpleName,
+        Entity::class.simpleName,
+        MappedSuperclass::class.simpleName,
+        Embeddable::class.simpleName
+    )
+
+    return this.modifierList?.annotations?.any { annotation ->
+        annotation.nameReferenceElement?.text in immutableAnnotationNames
+    } == true
+}
+
 fun PsiClass.hasSuperAnnotation(): Boolean {
     return this.hasAnnotation(MappedSuperclass::class, Inheritance::class)
 }
