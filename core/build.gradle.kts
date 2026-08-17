@@ -10,6 +10,12 @@ plugins {
 group = "cn.enaium"
 version = "${property("version")}"
 
+// core 是共享库而非插件分发模块（无 plugin.xml），
+// 无需启动 IDE 实例收集可搜索选项，禁用可避免 prepareJarSearchableOptions 解析 plugin.xml 失败
+intellijPlatform {
+    buildSearchableOptions = false
+}
+
 dependencies {
     implementation(libs.jimmer.core)
     implementation(libs.jimmer.apt)
