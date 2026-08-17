@@ -433,6 +433,38 @@ fun Project.psiClassesToApt(
                         return typeElementCaches[name.toString()] ?: JavaPsiFacade.getInstance(this@psiClassesToApt)
                             .findClass(name.toString(), this@psiClassesToApt.allScope())
                             ?.asTypeElement(typeElementCaches)
+                            // jimmer-apt's Context dereferences getTypeElement(...) of fixed
+                            // types (View/Input/Specification...) without null checks; when the
+                            // project cannot provide them (e.g. an older jimmer version), fall
+                            // back to the plugin classloader, which bundles them
+                            ?: runCatching {
+                                Class.forName(name.toString(), false, Utility::class.java.classLoader)
+                            }.getOrNull()?.let { clazz ->
+                                val typeElement: TypeElement = createTypeElement(
+                                    getQualifiedName = { createName(clazz.name) },
+                                    getSimpleName = { createName(clazz.simpleName.substringAfterLast('.')) },
+                                    getKind = {
+                                        when {
+                                            clazz.isAnnotation -> ElementKind.ANNOTATION_TYPE
+                                            clazz.isInterface -> ElementKind.INTERFACE
+                                            clazz.isEnum -> ElementKind.ENUM
+                                            else -> ElementKind.CLASS
+                                        }
+                                    },
+                                    getNestingKind = { NestingKind.TOP_LEVEL },
+                                    getEnclosedElements = { emptyList() },
+                                    getTypeParameters = { emptyList() },
+                                    asType = {
+                                        createDeclaredType(
+                                            getQualifiedName = { clazz.name },
+                                            asElement = { createTypeElement(getQualifiedName = { createName(clazz.name) }) },
+                                            getTypeArguments = { emptyList() },
+                                        )
+                                    },
+                                )
+                                typeElementCaches[name.toString()] = typeElement
+                                typeElement
+                            }
                     }
 
                     override fun getElementValuesWithDefaults(a: AnnotationMirror): Map<out ExecutableElement, AnnotationValue> {

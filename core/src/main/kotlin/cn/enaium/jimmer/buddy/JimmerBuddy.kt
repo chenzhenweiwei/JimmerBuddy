@@ -489,16 +489,15 @@ object JimmerBuddy {
                                             .getAnnotationProcessingConfiguration(module).processorOptions
                                     } ?: emptyMap()
                                     log.info("DtoProcessJava Project:${projectDir.name}:${src} APTOptions:${aptOptions}")
-                                    val option = createAptOption(
-                                        aptOptions,
-                                        pe.elementUtils,
-                                        pe.typeUtils,
-                                        pe.filer
-                                    )
-
-                                    val elements = pe.elementUtils
                                     val dtoFile = project.toDtoFile(projectDir, sourceFile)
                                     try {
+                                        val option = createAptOption(
+                                            aptOptions,
+                                            pe.elementUtils,
+                                            pe.typeUtils,
+                                            pe.filer
+                                        )
+                                        val elements = pe.elementUtils
                                         val compiler =
                                             AptDtoCompiler(
                                                 dtoFile,
