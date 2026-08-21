@@ -283,7 +283,11 @@ class ImmutableTree(val project: Project) : JPanel() {
         DefaultMutableTreeNode()
 
     private open class ImmutableType(target: SmartPsiElementPointer<PsiElement>) : ImmutableNode(target) {
-        val sourceFile = target.element?.containingFile?.virtualFile?.toNioPath()
+        // runCatching: files inside jars (e.g. entities from a dependency jar) have
+        // no nio path; NewDto is simply unavailable for them
+        val sourceFile = target.element?.containingFile?.virtualFile?.let {
+            runCatching { it.toNioPath() }.getOrNull()
+        }
         val qualifiedName: String = when (val element = target.element) {
             is PsiClass -> {
                 element.qualifiedName ?: "Unknown Name"
