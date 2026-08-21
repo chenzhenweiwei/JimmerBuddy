@@ -104,8 +104,9 @@ fun PsiClass.asTypeElement(caches: MutableMap<String, TypeElement> = mutableMapO
         },
         getAnnotationMirrors = {
             this.modifierList?.annotations?.mapNotNull {
-                it.takeIf { it.qualifiedName?.startsWith(jimmerAnnotationPrefix) == true }?.findAnnotation()?.let {
+                it.takeIf { it.qualifiedName?.startsWith(jimmerAnnotationPrefix) == true }?.findAnnotation()?.let { anno ->
                     createAnnotationMirror(
+                        anno,
                         it,
                         caches
                     )
@@ -199,8 +200,9 @@ fun PsiMethod.asExecutableElement(caches: MutableMap<String, TypeElement>): Exec
         },
         getAnnotationMirrors = {
             modifierList.annotations.mapNotNull {
-                it.findAnnotation()?.let {
+                it.findAnnotation()?.let { anno ->
                     containingClass.createAnnotationMirror(
+                        anno,
                         it,
                         caches
                     )
@@ -974,6 +976,7 @@ private fun createAnnotationValue(
 
 private fun PsiClass.createAnnotationMirror(
     anno: Annotation,
+    psiAnnotation: PsiAnnotation,
     caches: MutableMap<String, TypeElement>
 ): AnnotationMirror {
     return object : AnnotationMirror {
@@ -1006,15 +1009,28 @@ private fun PsiClass.createAnnotationMirror(
                     JsonConverter::class.qualifiedName
                 ).any { it == anno.annotationClass.qualifiedName }
             ) {
-                anno.javaClass.methods.filter { f ->
-                    Any::class.java.methods.any { it.name == f.name }.not() && f.name != "annotationType"
-                }.mapNotNull { method ->
+                // Values are taken from the PSI directly: class-literal values (the
+                // usual case here) cannot go through Class.forName, which only sees
+                // the plugin classloader, not the classes of the user's project
+                psiAnnotation.parameterList.attributes.mapNotNull { attribute ->
                     createExecutableElement(
-                        getSimpleName = { createName(method.name) },
+                        // single-argument shorthand (@JsonConverter(Foo.class)) has no
+                        // explicit name; the default annotation attribute is "value"
+                        getSimpleName = { createName(attribute.name ?: "value") },
                     ) to createAnnotationValue {
-                        anno.javaClass.getMethod(method.name).also {
-                            it.isAccessible = true
-                        }.invoke(anno)
+                        when (val value = attribute.value) {
+                            is PsiClassObjectAccessExpression -> {
+                                // Foo.class has static type Class<Foo>, so the referenced
+                                // class is the type argument — resolving the type itself
+                                // (or its canonicalText) yields java.lang.Class[<Foo>]
+                                (value.type as? PsiClassType)?.parameters?.firstOrNull()
+                                    ?.let { it as? PsiClassType }?.resolve()?.qualifiedName
+                                    ?: value.type.canonicalText
+                            }
+
+                            is PsiLiteralExpression -> value.value?.toString()
+                            else -> value?.text
+                        }
                     }
                 }.toMap()
             } else {
