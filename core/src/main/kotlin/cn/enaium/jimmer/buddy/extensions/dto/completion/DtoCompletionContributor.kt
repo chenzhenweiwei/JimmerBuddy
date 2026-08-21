@@ -113,6 +113,15 @@ class DtoCompletionContributor : CompletionContributor() {
                     DtoPsiPositiveProp::class.java,
                     DtoPsiExplicitProp::class.java,
                     DtoPsiDtoBody::class.java
+                ),
+                // Props inside an alias group nest one level deeper:
+                // PropName -> PositiveProp -> AliasGroup -> ExplicitProp -> DtoBody
+                DtoPsiPatterns.psiElement().withParents(
+                    DtoPsiPropName::class.java,
+                    DtoPsiPositiveProp::class.java,
+                    DtoPsiAliasGroup::class.java,
+                    DtoPsiExplicitProp::class.java,
+                    DtoPsiDtoBody::class.java
                 )
             ),
             PropCompletionProvider
@@ -129,8 +138,22 @@ class DtoCompletionContributor : CompletionContributor() {
         )
         extend(
             basic,
-            DtoPsiPatterns.psiElement()
-                .withParents(DtoPsiDirective::class.java, DtoPsiMacro::class.java, DtoPsiDtoBody::class.java),
+            StandardPatterns.or(
+                DtoPsiPatterns.psiElement().withParents(
+                    DtoPsiDirective::class.java,
+                    DtoPsiMacro::class.java,
+                    DtoPsiDtoBody::class.java
+                ),
+                // Macros inside an alias group nest one level deeper:
+                // Directive -> Macro -> AliasGroup -> ExplicitProp -> DtoBody
+                DtoPsiPatterns.psiElement().withParents(
+                    DtoPsiDirective::class.java,
+                    DtoPsiMacro::class.java,
+                    DtoPsiAliasGroup::class.java,
+                    DtoPsiExplicitProp::class.java,
+                    DtoPsiDtoBody::class.java
+                )
+            ),
             MacroNameCompletionProvider
         )
         extend(
@@ -149,8 +172,17 @@ class DtoCompletionContributor : CompletionContributor() {
             basic,
             DtoPsiPatterns.psiElement()
                 .inside(DtoPsiDtoBody::class.java)
-                .andNot(DtoPsiPatterns.psiElement().inside(DtoPsiFuncArguments::class.java)),
+                .andNot(DtoPsiPatterns.psiElement().inside(DtoPsiFuncArguments::class.java))
+                // Func targets (id/flat) are meaningless inside "as(...)", whose
+                // identifiers name fragments of props, not props themselves
+                .andNot(DtoPsiPatterns.psiElement().inside(DtoPsiAliasPattern::class.java)),
             FuncNameCompletionProvider
+        )
+        extend(
+            basic,
+            DtoPsiPatterns.psiElement()
+                .withParent(DtoPsiAliasPattern::class.java),
+            AliasPatternCompletionProvider
         )
         extend(
             basic,
