@@ -27,6 +27,7 @@ import com.intellij.openapi.actionSystem.DefaultActionGroup
 import com.intellij.openapi.actionSystem.impl.ActionButton
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.ReadAction
+import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.progress.withBackgroundProgress
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.JBPopupMenu
@@ -34,9 +35,12 @@ import com.intellij.openapi.ui.popup.JBPopupFactory
 import com.intellij.pom.Navigatable
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiManager
+import com.intellij.psi.SmartPointerManager
+import com.intellij.psi.SmartPsiElementPointer
 import com.intellij.psi.search.FileTypeIndex
 import com.intellij.psi.search.GlobalSearchScope
 import com.intellij.psi.util.PsiTreeUtil
+import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.treeStructure.Tree
 import kotlinx.coroutines.CoroutineScope
@@ -67,7 +71,22 @@ class DTOList(val project: Project) : JPanel() {
 
                     fun navigate() {
                         if (select is DtoNode) {
-                            (select.target as Navigatable).navigate(true)
+                            // PSI access on EDT must happen inside a read action
+                            val element = ReadAction.compute<PsiElement?, Throwable> {
+                                select.target.element?.takeIf { it.isValid }
+                            }
+                            if (element is Navigatable) {
+                                element.navigate(true)
+                            } else {
+                                val virtualFile = ReadAction.compute<VirtualFile?, Throwable> {
+                                    select.target.virtualFile
+                                }
+                                // The PSI was invalidated (e.g. an external reparse dropped
+                                // the view provider); fall back to just opening the file
+                                virtualFile?.also {
+                                    FileEditorManager.getInstance(project).openFile(it, true)
+                                }
+                            }
                         }
                     }
 
@@ -148,9 +167,10 @@ class DTOList(val project: Project) : JPanel() {
                         val file = PsiManager.getInstance(project).findFile(virtualFile) ?: return@forEach
                         val dtoTypes = PsiTreeUtil.findChildrenOfType(file, DtoPsiDtoType::class.java)
                         if (dtoTypes.isNotEmpty()) {
-                            results.add(DtoFile(file).apply {
+                            val pointerManager = SmartPointerManager.getInstance(project)
+                            results.add(DtoFile(pointerManager.createSmartPsiElementPointer(file)).apply {
                                 dtoTypes.forEach {
-                                    add(DtoType(it))
+                                    add(DtoType(it.identifier.text, pointerManager.createSmartPsiElementPointer(it)))
                                 }
                             })
                         }
@@ -202,31 +222,29 @@ class DTOList(val project: Project) : JPanel() {
         }
     }
 
-    private open class DtoNode(val target: PsiElement) :
+    // Smart pointers instead of raw PsiElement references: tree nodes outlive
+    // reparses, and an invalidated element would throw on navigate/toString
+    private open class DtoNode(val target: SmartPsiElementPointer<PsiElement>) :
         DefaultMutableTreeNode()
 
-    private open class DtoFile(target: PsiElement) : DtoNode(target) {
-        val sourceFile = target.containingFile.virtualFile.toNioPath()
+    private open class DtoFile(target: SmartPsiElementPointer<PsiElement>) : DtoNode(target) {
+        val sourceFile = target.virtualFile?.toNioPath()
         override fun isLeaf(): Boolean {
             return false
         }
 
         override fun toString(): String {
-            return sourceFile.nameWithoutExtension
+            return sourceFile?.nameWithoutExtension ?: "Unknown"
         }
     }
 
-    private open class DtoType(target: PsiElement) : DtoNode(target) {
+    private open class DtoType(val name: String, target: SmartPsiElementPointer<PsiElement>) : DtoNode(target) {
         override fun isLeaf(): Boolean {
             return true
         }
 
         override fun toString(): String {
-            return if (target is DtoPsiDtoType) {
-                target.identifier.text
-            } else {
-                target.text
-            }
+            return name
         }
     }
 }
