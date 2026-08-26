@@ -31,10 +31,43 @@ import java.io.DataOutput
  */
 class ClassKindIndex : FileBasedIndexExtension<String, ClassKindIndex.Kind>() {
 
-    val immutableAnnotationRegex =
-        Regex("^@(?:org\\.babyfish\\.jimmer\\.sql\\.)?(?:Entity|Immutable)\\b", setOf(RegexOption.MULTILINE))
     val errorFamilyAnnotationRegex =
         Regex("^@(?:org\\.babyfish\\.jimmer\\.errro\\.)?ErrorFamily\\b", setOf(RegexOption.MULTILINE))
+
+    // Jimmer entity annotations. The fully-qualified forms are unambiguous, but the
+    // simple names @Entity / @Immutable must be validated against the file imports:
+    // other libraries reuse them (e.g. oshi's oshi.annotation.concurrent.Immutable),
+    // and without the import check every interface annotated by such a foreign
+    // annotation would be misclassified as a Jimmer immutable and leak into the
+    // Immutables tool window and DTO completion.
+    private val qualifiedImmutableAnnotationRegex =
+        Regex("@org\\.babyfish\\.jimmer\\.(?:sql\\.Entity|annotation\\.Immutable)\\b")
+    private val simpleImmutableAnnotationRegex =
+        Regex("(?m)^[^\\S\\n]*@(Entity|Immutable)\\b")
+
+    // Matches an import of the given FQN; Kotlin imports end without a semicolon,
+    // Java ones with. Alias imports (`as`) are deliberately not supported.
+    private fun imported(fqn: String) =
+        Regex("(?m)^[^\\S\\n]*import\\s+${Regex.escape(fqn)}\\s*;?\\s*$")
+
+    private fun hasJimmerImmutableAnnotation(text: CharSequence): Boolean {
+        if (qualifiedImmutableAnnotationRegex.containsMatchIn(text)) {
+            return true
+        }
+        val entityImported =
+            imported("org.babyfish.jimmer.sql.Entity").containsMatchIn(text) ||
+                    imported("org.babyfish.jimmer.sql.*").containsMatchIn(text)
+        val immutableImported =
+            imported("org.babyfish.jimmer.annotation.Immutable").containsMatchIn(text) ||
+                    imported("org.babyfish.jimmer.annotation.*").containsMatchIn(text)
+        if (!entityImported && !immutableImported) {
+            return false
+        }
+        return simpleImmutableAnnotationRegex.findAll(text).any {
+            (it.groupValues[1] == "Entity" && entityImported) ||
+                    (it.groupValues[1] == "Immutable" && immutableImported)
+        }
+    }
 
     val javaPackageRegex = Regex("""(?m)^[^\S\n]*package\s+([\w.]+)\s*;""")
     val javaDeclarationRegex = Regex(
@@ -78,7 +111,7 @@ class ClassKindIndex : FileBasedIndexExtension<String, ClassKindIndex.Kind>() {
                                 Kind.ENUM
                             }
 
-                            "interface" -> qualifiedName to if (text.contains(immutableAnnotationRegex)) {
+                            "interface" -> qualifiedName to if (hasJimmerImmutableAnnotation(text)) {
                                 Kind.IMMUTABLE
                             } else {
                                 Kind.INTERFACE
@@ -104,7 +137,7 @@ class ClassKindIndex : FileBasedIndexExtension<String, ClassKindIndex.Kind>() {
                                 Kind.ENUM
                             }
 
-                            keyword == "interface" -> qualifiedName to if (text.contains(immutableAnnotationRegex)) {
+                            keyword == "interface" -> qualifiedName to if (hasJimmerImmutableAnnotation(text)) {
                                 Kind.IMMUTABLE
                             } else {
                                 Kind.INTERFACE
@@ -146,7 +179,10 @@ class ClassKindIndex : FileBasedIndexExtension<String, ClassKindIndex.Kind>() {
     }
 
     override fun getVersion(): Int {
-        return 1
+        // Bumped with the import-validated annotation matching: stale entries
+        // from the old simple-name-only matching (e.g. oshi interfaces) must be
+        // rebuilt, not reused
+        return 2
     }
 
     enum class Kind(val value: UByte) {
