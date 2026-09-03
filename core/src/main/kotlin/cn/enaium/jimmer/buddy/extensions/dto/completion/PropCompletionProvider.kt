@@ -117,12 +117,12 @@ fun getTrace(position: PsiElement?): List<String> {
             if (skipHostProp) {
                 skipHostProp = false
             } else {
-                val name = parent.propName?.identifier?.text
-                    // flat(store) { ... }: the body resolves against the target type
-                    // of the flat argument, so the argument is the descent segment
-                    ?: parent.func?.takeIf { it.funcTarget?.text == "flat" }
-                        ?.funcArguments?.propNameList?.firstOrNull()?.identifier?.text
-                name?.also { trace.add(it) }
+                val prop = parent.propName?.identifier?.text
+                    ?: parent.func
+                        ?.takeIf { it.funcTarget.identifier?.text == "flat" }
+                        ?.funcArguments?.propNameList?.firstOrNull()
+                        ?.identifier?.text
+                prop?.also { trace.add(it) }
             }
         } else if (parent is DtoPsiTypeBranch) {
             parent.qualifiedName.text.split(".").lastOrNull()?.also { trace.add(it) }
