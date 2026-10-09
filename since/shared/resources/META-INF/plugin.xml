@@ -28,6 +28,8 @@
                                         implementationClass="cn.enaium.jimmer.buddy.extensions.insight.ImmutableLineMarkerProvider"/>
         <codeInsight.lineMarkerProvider language="UAST" id="JimmerBuddy.ErrorFamilyLineMark"
                                         implementationClass="cn.enaium.jimmer.buddy.extensions.insight.ErrorFamilyLinkMarkerProvider"/>
+        <codeInsight.lineMarkerProvider language="UAST" id="JimmerBuddy.GeneratedByLineMark"
+                                        implementationClass="cn.enaium.jimmer.buddy.extensions.insight.GeneratedByLineMarkerProvider"/>
         <localInspection
                 displayName="ImmutableAnnotation"
                 shortName="ImmutableAnnotation"
