@@ -21,7 +21,7 @@ import cn.enaium.jimmer.buddy.extensions.dto.psi.DtoPsiDtoFragment
 import cn.enaium.jimmer.buddy.extensions.dto.psi.DtoPsiExportStatement
 import cn.enaium.jimmer.buddy.extensions.dto.psi.DtoPsiImportStatement
 import cn.enaium.jimmer.buddy.extensions.dto.psi.DtoPsiQualifiedName
-import com.google.devtools.ksp.getClassDeclarationByName
+import cn.enaium.jimmer.buddy.compiler.*
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.project.Project
 import com.intellij.psi.JavaPsiFacade
@@ -30,14 +30,6 @@ import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiManager
 import com.intellij.psi.search.searches.ClassInheritorsSearch
 import com.intellij.psi.util.PsiTreeUtil
-import org.babyfish.jimmer.apt.MetaException
-import org.babyfish.jimmer.apt.createContext
-import org.babyfish.jimmer.apt.immutable.meta.ImmutableProp
-import org.babyfish.jimmer.apt.immutable.meta.ImmutableType
-import org.babyfish.jimmer.ksp.Context
-import org.babyfish.jimmer.sql.IdView
-import org.babyfish.jimmer.sql.ManyToMany
-import org.babyfish.jimmer.sql.ManyToManyView
 import org.jetbrains.kotlin.idea.base.util.allScope
 import org.jetbrains.kotlin.idea.stubindex.KotlinFullClassNameIndex
 import org.jetbrains.kotlin.psi.KtClass
@@ -133,82 +125,48 @@ enum class PropType(val description: String) {
 
 @Service(Service.Level.PROJECT)
 class CommonImmutableTypeCache(val project: Project) {
-    private val cache = ConcurrentHashMap<String, CommonImmutableType>()
+    private data class Key(val target: CompilerTarget, val name: String)
+    private val cache = ConcurrentHashMap<Key, CommonImmutableType>()
+    private var initialized = false
 
-    fun get(qualifiedName: String): CommonImmutableType? {
-        cache[qualifiedName]?.let { return it }
-        val built = buildTypeSync(qualifiedName) ?: return null
-        cache[qualifiedName] = built
-        return built
+    fun get(qualifiedName: String, origin: PsiElement? = null): CommonImmutableType? {
+        val file = origin?.containingFile?.originalFile?.virtualFile
+            ?: project.findKtClass(qualifiedName)?.containingFile?.virtualFile
+            ?: project.findPsiClass(qualifiedName)?.navigationElement?.containingFile?.virtualFile
+            ?: return null
+        if (!file.isInLocalFileSystem) return null
+        val backend = when (file.extension) {
+            "java" -> Backend.APT
+            "kt" -> Backend.KSP
+            else -> null
+        }
+        return project.compilers().use(file.toNioPath(), backend) { target, adapter ->
+            val key = Key(target, qualifiedName)
+            cache[key] ?: adapter.metadata(target, qualifiedName)?.also { cache[key] = it }
+        }
     }
 
     fun getAll(): Collection<CommonImmutableType> = cache.values
 
+    @Synchronized
     fun initialize() {
+        if (initialized) return
+        initialized = true
+        project.messageBus.connect(project).subscribe(com.intellij.ProjectTopics.PROJECT_ROOTS,
+            object : com.intellij.openapi.roots.ModuleRootListener {
+                override fun rootsChanged(event: com.intellij.openapi.roots.ModuleRootEvent) = cache.clear()
+            })
         PsiManager.getInstance(project).addPsiTreeChangeListener(object : com.intellij.psi.PsiTreeChangeAdapter() {
-            override fun childrenChanged(event: com.intellij.psi.PsiTreeChangeEvent) {
-                handleChange(event)
-            }
+            override fun childrenChanged(event: com.intellij.psi.PsiTreeChangeEvent) = invalidate(event)
+            override fun childAdded(event: com.intellij.psi.PsiTreeChangeEvent) = invalidate(event)
+            override fun childRemoved(event: com.intellij.psi.PsiTreeChangeEvent) = invalidate(event)
+            override fun childReplaced(event: com.intellij.psi.PsiTreeChangeEvent) = invalidate(event)
 
-            override fun childAdded(event: com.intellij.psi.PsiTreeChangeEvent) {
-                handleChange(event)
-            }
-
-            override fun childRemoved(event: com.intellij.psi.PsiTreeChangeEvent) {
-                handleChange(event)
-            }
-
-            override fun childReplaced(event: com.intellij.psi.PsiTreeChangeEvent) {
-                handleChange(event)
-            }
-
-            private fun handleChange(event: com.intellij.psi.PsiTreeChangeEvent) {
-                val parent = event.parent ?: event.child ?: return
-                if (parent is PsiClass || parent is KtClass) {
-                    val qualifiedName = (parent as? PsiClass)?.qualifiedName
-                        ?: (parent as? KtClass)?.fqName?.asString()
-                        ?: return
-                    cache.remove(qualifiedName)
-                }
+            // A change can invalidate an association in another cached type as well.
+            private fun invalidate(event: com.intellij.psi.PsiTreeChangeEvent) {
+                if (event.file?.virtualFile?.extension in setOf("java", "kt")) cache.clear()
             }
         }, project)
-    }
-
-    private fun buildTypeSync(qualifiedName: String): CommonImmutableType? {
-        return try {
-            val psiClass = JavaPsiFacade.getInstance(project).findClass(qualifiedName, project.allScope())
-            val ktClass = KotlinFullClassNameIndex[qualifiedName, project, project.allScope()].firstOrNull() as? KtClass
-
-            val nav = when {
-                ktClass != null -> ktClass
-                psiClass != null -> psiClass.navigationElement
-                else -> return null
-            }
-
-            when (nav) {
-                is KtClass -> {
-                    if (nav.isImmutable()) {
-                        nav.toImmutable()?.toCommonImmutableType()
-                    } else {
-                        null
-                    }
-                }
-
-                is PsiClass -> {
-                    if (nav.isImmutable()) {
-                        nav.toImmutable()?.toCommonImmutableType()
-                    } else {
-                        null
-                    }
-                }
-
-                else -> null
-            }
-        } catch (e: MetaException) {
-            null
-        } catch (e: org.babyfish.jimmer.ksp.MetaException) {
-            null
-        }
     }
 
     companion object {
@@ -217,130 +175,13 @@ class CommonImmutableTypeCache(val project: Project) {
     }
 }
 
-fun PsiClass.toImmutable(): ImmutableType? {
-    return try {
-        val (pe, typeElements, sources) = project.psiClassesToApt(setOf(this))
-        val context = createContext(pe.elementUtils, pe.typeUtils, pe.filer)
-        context.getImmutableType(pe.elementUtils.getTypeElement(this.qualifiedName!!))
-    } catch (e: Exception) {
-        null
-    }
-}
-
-fun KtClass.toImmutable(): org.babyfish.jimmer.ksp.immutable.meta.ImmutableType? {
-    return try {
-        val (resolver, environment, sources) = project.ktClassesToKsp(copyOnWriteSetOf(this))
-        val context = Context(resolver, environment)
-        val classDeclarationByName = resolver.getClassDeclarationByName(this.fqName!!.asString())!!
-        context.typeOf(classDeclarationByName)
-    } catch (e: Exception) {
-        null
-    }
-}
-
-fun ImmutableType.toCommonImmutableType(
-    memo: MutableMap<String, CommonImmutableType> = mutableMapOf()
-): CommonImmutableType {
-    val qn = this.qualifiedName
-    memo[qn]?.let { return it }
-    val superTypes = this.superTypes.map { it.toCommonImmutableType(memo) }
-    val type = CommonImmutableType(
-        name = this.name,
-        qualifiedName = this.qualifiedName,
-        superTypes = superTypes,
-        props = mutableListOf(),
-        declaredProps = mutableListOf(),
-        isEmbedded = this.isEmbeddable
-    )
-    memo[qn] = type
-    type.props.addAll(this.props.map { (_, prop) -> prop.toCommonImmutableProp(type, memo) })
-    type.declaredProps.addAll(this.declaredProps.map { (_, prop) -> prop.toCommonImmutableProp(type, memo) })
-    return type
-}
-
-fun ImmutableProp.toCommonImmutableProp(
-    declaringType: CommonImmutableType,
-    memo: MutableMap<String, CommonImmutableType> = mutableMapOf()
-): CommonImmutableProp {
-    return CommonImmutableProp(
-        name = name,
-        declaringType = declaringType,
-        targetType = context().getImmutableType(elementType)?.toCommonImmutableType(memo),
-        typeName = typeName.toString(),
-        simpleTypeName = typeName.simplify(),
-        isId = isId,
-        isKey = isKey,
-        isEmbedded = isEmbedded,
-        isAssociation = isAssociation(true),
-        isList = isList,
-        isTransient = isTransient,
-        isFormula = isFormula,
-        hasTransientResolver = hasTransientResolver(),
-        isRecursive = isRecursive,
-        isIdView = getAnnotation(IdView::class.java) != null,
-        isManyToMany = getAnnotation(ManyToMany::class.java) != null,
-        isManyToManyView = getAnnotation(ManyToManyView::class.java) != null,
-        isLogicalDeleted = isLogicalDeleted,
-        isNullable = isNullable,
-        isExcludedFromAllScalars = isExcludedFromAllScalars,
-    )
-}
-
-fun org.babyfish.jimmer.ksp.immutable.meta.ImmutableType.toCommonImmutableType(
-    memo: MutableMap<String, CommonImmutableType> = mutableMapOf()
-): CommonImmutableType {
-    val qn = this.qualifiedName
-    memo[qn]?.let { return it }
-    val superTypes = this.superTypes.map { it.toCommonImmutableType(memo) }
-    val type = CommonImmutableType(
-        name = this.name,
-        qualifiedName = this.qualifiedName,
-        superTypes = superTypes,
-        props = mutableListOf(),
-        declaredProps = mutableListOf(),
-        isEmbedded = this.isEmbeddable
-    )
-    memo[qn] = type
-    type.props.addAll(this.properties.map { (_, prop) -> prop.toCommonImmutableProp(type, memo) })
-    type.declaredProps.addAll(this.declaredProperties.map { (_, prop) -> prop.toCommonImmutableProp(type, memo) })
-    return type
-}
-
-fun org.babyfish.jimmer.ksp.immutable.meta.ImmutableProp.toCommonImmutableProp(
-    declaringType: CommonImmutableType,
-    memo: MutableMap<String, CommonImmutableType> = mutableMapOf()
-): CommonImmutableProp {
-    return CommonImmutableProp(
-        name = name,
-        declaringType = declaringType,
-        targetType = targetType?.toCommonImmutableType(memo),
-        typeName = typeName().toString(),
-        simpleTypeName = typeName().simplify(),
-        isId = isId,
-        isKey = isKey,
-        isEmbedded = isEmbedded,
-        isAssociation = isAssociation(true),
-        isList = isList,
-        isTransient = isTransient,
-        isFormula = isFormula,
-        hasTransientResolver = hasTransientResolver(),
-        isRecursive = isRecursive,
-        isIdView = annotation(IdView::class) != null,
-        isManyToMany = annotation(ManyToMany::class) != null,
-        isManyToManyView = annotation(ManyToManyView::class) != null,
-        isLogicalDeleted = isLogicalDeleted,
-        isNullable = isNullable,
-        isExcludedFromAllScalars = isExcludedFromAllScalars,
-    )
-}
-
 fun findCurrentImmutableType(element: PsiElement): CommonImmutableType? {
     val project = element.project
     val trace = element.parent?.let { getTrace(it) } ?: emptyList()
     val typeName = resolveTypeName(element) ?: return null
 
     val cache = CommonImmutableTypeCache.getInstance(project)
-    var currentImmutable = cache.get(typeName) ?: return null
+    var currentImmutable = cache.get(typeName, element) ?: return null
 
     trace.forEach { trace ->
         if (trace.firstOrNull()?.isUpperCase() == true) {
@@ -349,13 +190,13 @@ fun findCurrentImmutableType(element: PsiElement): CommonImmutableType? {
                     ?.also {
                         when (val nav = it.navigationElement) {
                             is PsiClass -> {
-                                nav.qualifiedName?.let { qn -> cache.get(qn) }?.also {
+                                nav.qualifiedName?.let { qn -> cache.get(qn, element) }?.also {
                                     currentImmutable = it
                                 }
                             }
 
                             is KtClass -> {
-                                nav.fqName?.asString()?.let { qn -> cache.get(qn) }?.also {
+                                nav.fqName?.asString()?.let { qn -> cache.get(qn, element) }?.also {
                                     currentImmutable = it
                                 }
                             }
@@ -401,16 +242,12 @@ private fun resolveTypeName(element: PsiElement): String? {
 fun CommonImmutableType.psi(project: Project): PsiElement? {
     val psiClass = JavaPsiFacade.getInstance(project).findClass(qualifiedName, project.allScope())
     val ktClass = KotlinFullClassNameIndex[qualifiedName, project, project.allScope()].firstOrNull() as? KtClass
-    return if (project.workspace().isJavaProject) psiClass
-    else if (project.workspace().isKotlinProject) ktClass
-    else null
+    return ktClass ?: psiClass
 }
 
 fun CommonImmutableProp.psi(project: Project): PsiElement? {
     val psiClass = JavaPsiFacade.getInstance(project).findClass(declaringType.qualifiedName, project.allScope())
     val ktClass =
         KotlinFullClassNameIndex[declaringType.qualifiedName, project, project.allScope()].firstOrNull() as? KtClass
-    return if (project.workspace().isJavaProject) psiClass?.methods?.find { it.name == name }
-    else if (project.workspace().isKotlinProject) ktClass?.getProperties()?.find { it.name == name }
-    else null
+    return ktClass?.getProperties()?.find { it.name == name } ?: psiClass?.methods?.find { it.name == name }
 }

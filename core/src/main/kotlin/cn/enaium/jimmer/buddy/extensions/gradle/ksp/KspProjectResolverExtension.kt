@@ -36,7 +36,7 @@ class KspProjectResolverExtension : AbstractProjectResolverExtension() {
     override fun populateModuleExtraModels(gradleModule: IdeaModule, ideModule: DataNode<ModuleData>) {
         val kspModel = resolverCtx.getExtraProject(gradleModule, KspModel::class.java)
         kspModel?.also {
-            val data = KspData(ideModule.data, kspModel.arguments)
+            val data = KspData(ideModule.data, kspModel.arguments, kspModel.processors)
             ideModule.createChild(KspData.KEY, data)
         }
         super.populateModuleExtraModels(gradleModule, ideModule)

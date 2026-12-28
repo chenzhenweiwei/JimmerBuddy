@@ -21,4 +21,7 @@ import java.io.Serializable
 /**
  * @author Enaium
  */
-class KspModelImpl(override val arguments: Map<String, String>) : KspModel, Serializable
+class KspModelImpl(
+    override val arguments: Map<String, String>,
+    override val processors: Map<String, List<String>>
+) : KspModel, Serializable

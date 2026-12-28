@@ -27,6 +27,9 @@ import java.util.concurrent.Executor
  * @author Enaium
  */
 interface PsiService {
+    // Platform services must not create symbols owned by a specific compiler.
+    data class ClassLiteral(val name: String)
+
     data class Annotation(val project: Project, val fqName: String?, val arguments: List<Argument>) {
         data class Argument(val name: String, val value: Any?)
 

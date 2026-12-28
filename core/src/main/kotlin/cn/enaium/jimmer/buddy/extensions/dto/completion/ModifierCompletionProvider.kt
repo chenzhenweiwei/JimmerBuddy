@@ -21,7 +21,7 @@ import com.intellij.codeInsight.completion.CompletionProvider
 import com.intellij.codeInsight.completion.CompletionResultSet
 import com.intellij.codeInsight.lookup.LookupElementBuilder
 import com.intellij.util.ProcessingContext
-import org.babyfish.jimmer.dto.compiler.DtoModifier
+import cn.enaium.jimmer.buddy.compiler.dtoModifiers
 
 /**
  * @author Enaium
@@ -32,8 +32,8 @@ object ModifierCompletionProvider : CompletionProvider<CompletionParameters>() {
         context: ProcessingContext,
         result: CompletionResultSet
     ) {
-        DtoModifier.entries.forEach {
-            result.addElement(LookupElementBuilder.create(it.name.lowercase()))
+        parameters.originalFile.dtoModifiers().forEach {
+            result.addElement(LookupElementBuilder.create(it))
         }
     }
 }

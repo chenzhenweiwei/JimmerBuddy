@@ -52,7 +52,7 @@ class Generate : AnAction() {
             } catch (_: Throwable) {
                 return
             }
-            CoroutineScope(Dispatchers.IO).launch {
+            JimmerBuddy.getWorkspace(project).scope.launch(Dispatchers.IO) {
                 when (path.extension) {
                     "java" -> {
                         JimmerBuddy.getWorkspace(project).also {
@@ -89,21 +89,7 @@ class Generate : AnAction() {
 
                     "dto" -> {
                         JimmerBuddy.getWorkspace(project).also {
-                            if (it.isJavaProject) {
-                                it.dtoProcessJava(
-                                    GenerateProject.generate(
-                                        path,
-                                        GenerateProject.SourceRootType.DTO
-                                    )
-                                )
-                            } else if (it.isKotlinProject) {
-                                it.dtoProcessKotlin(
-                                    GenerateProject.generate(
-                                        path,
-                                        GenerateProject.SourceRootType.DTO
-                                    )
-                                )
-                            }
+                            it.dtoProcess(GenerateProject.generate(path, GenerateProject.SourceRootType.DTO))
                         }
                     }
                 }

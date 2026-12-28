@@ -29,22 +29,13 @@ class DelayedExecutionQueue(
         delayMillis: Long,
         block: suspend () -> Unit
     ) {
-        tasks[key]?.let { existingJob ->
-            existingJob.cancel()
-            tasks.remove(key)
+        // Publish before starting, so cancellation cannot remove the replacement task.
+        val job = coroutineScope.launch(start = CoroutineStart.LAZY) {
+            delay(delayMillis)
+            block()
         }
-
-        val newJob = coroutineScope.launch {
-            try {
-                delay(delayMillis)
-                block()
-            } finally {
-                if (tasks[key] == this) {
-                    tasks.remove(key)
-                }
-            }
-        }
-
-        tasks[key] = newJob
+        tasks.put(key, job)?.cancel()
+        job.invokeOnCompletion { tasks.remove(key, job) }
+        job.start()
     }
 }

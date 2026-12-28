@@ -108,7 +108,7 @@ class ImmutableTree(
     private fun loadJavaProperties(psiClass: PsiClass, classNode: ImmutableType) {
         try {
             val immutableType =
-                CommonImmutableTypeCache.getInstance(project).get(psiClass.qualifiedName ?: return) ?: return
+                CommonImmutableTypeCache.getInstance(project).get(psiClass.qualifiedName ?: return, psiClass) ?: return
             immutableType.props.forEach { prop ->
                 psiClass.methods.find { it.name == prop.name }?.let { method ->
                     classNode.add(ImmutableProp(method.createSmartPointer()))
@@ -125,7 +125,7 @@ class ImmutableTree(
     private fun loadKotlinProperties(ktClass: KtClass, classNode: ImmutableType) {
         try {
             val immutableType =
-                CommonImmutableTypeCache.getInstance(project).get(ktClass.fqName?.asString() ?: return) ?: return
+                CommonImmutableTypeCache.getInstance(project).get(ktClass.fqName?.asString() ?: return, ktClass) ?: return
             immutableType.props.forEach { prop ->
                 ktClass.getProperties().find { it.name == prop.name }?.let { property ->
                     classNode.add(ImmutableProp(property.createSmartPointer()))

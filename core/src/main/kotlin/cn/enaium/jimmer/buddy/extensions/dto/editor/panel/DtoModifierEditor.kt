@@ -27,7 +27,7 @@ import com.intellij.ui.components.JBCheckBox
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.dsl.builder.Align
 import com.intellij.ui.dsl.builder.panel
-import org.babyfish.jimmer.dto.compiler.DtoModifier
+import cn.enaium.jimmer.buddy.compiler.dtoModifiers
 import java.awt.FlowLayout
 import javax.swing.JPanel
 
@@ -52,7 +52,7 @@ class DtoModifierEditor(
             row(I18n.message("editor.dto.label.modifiers")) {}
             row {
                 cell(JBScrollPane(JPanel(FlowLayout(FlowLayout.LEFT)).apply flow@{
-                    DtoModifier.entries.map { it.name.lowercase() }.forEach { modifier ->
+                    psiName.dtoModifiers().forEach { modifier ->
                         add(JBCheckBox(modifier).apply {
                             isSelected = modifier in modifiers().map { it.text }
                             if (isSelected) {

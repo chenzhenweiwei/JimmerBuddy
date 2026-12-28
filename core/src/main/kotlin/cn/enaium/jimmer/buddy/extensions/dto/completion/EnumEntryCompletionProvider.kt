@@ -18,7 +18,7 @@ package cn.enaium.jimmer.buddy.extensions.dto.completion
 
 import cn.enaium.jimmer.buddy.extensions.dto.psi.DtoPsiPositiveProp
 import cn.enaium.jimmer.buddy.utility.findCurrentImmutableType
-import cn.enaium.jimmer.buddy.utility.workspace
+import cn.enaium.jimmer.buddy.compiler.compilers
 import com.intellij.codeInsight.completion.CompletionParameters
 import com.intellij.codeInsight.completion.CompletionProvider
 import com.intellij.codeInsight.completion.CompletionResultSet
@@ -28,7 +28,6 @@ import com.intellij.psi.JavaPsiFacade
 import com.intellij.psi.PsiEnumConstant
 import com.intellij.psi.util.findParentOfType
 import com.intellij.util.ProcessingContext
-import org.jetbrains.kotlin.idea.base.util.allScope
 import org.jetbrains.kotlin.idea.stubindex.KotlinFullClassNameIndex
 import org.jetbrains.kotlin.psi.KtClass
 import org.jetbrains.kotlin.psi.KtClassBody
@@ -51,16 +50,14 @@ object EnumEntryCompletionProvider : CompletionProvider<CompletionParameters>() 
         val enumName =
             findCurrentImmutableType(prop)?.props?.find { it.name == propName }?.typeName ?: return
 
-        val entries = if (project.workspace().isJavaProject) {
-            JavaPsiFacade.getInstance(project).findClass(enumName, project.allScope())
-                ?.getChildrenOfType<PsiEnumConstant>()
-                ?.map { it.name } ?: emptyList()
-        } else if (project.workspace().isKotlinProject) {
-            (KotlinFullClassNameIndex[enumName, project, project.allScope()].firstOrNull() as? KtClass)?.getChildOfType<KtClassBody>()
-                ?.getChildrenOfType<KtEnumEntry>()?.map { it.name ?: "Unknown Name" } ?: emptyList()
-        } else {
-            emptyList()
-        }
+        val path = parameters.originalFile.virtualFile?.toNioPath() ?: return
+        val entries = project.compilers().use(path) { target, _ ->
+            val scope = target.module.getModuleWithDependenciesAndLibrariesScope(target.src == "test")
+            val kotlin = KotlinFullClassNameIndex[enumName, project, scope].firstOrNull() as? KtClass
+            kotlin?.getChildOfType<KtClassBody>()?.getChildrenOfType<KtEnumEntry>()?.mapNotNull { it.name }
+                ?: JavaPsiFacade.getInstance(project).findClass(enumName, scope)
+                    ?.getChildrenOfType<PsiEnumConstant>()?.map { it.name }
+        }.orEmpty()
 
         result.addAllElements(entries.map {
             LookupElementBuilder.create(it).withTypeText(enumName.substringAfterLast(".")).withIcon(AllIcons.Nodes.Enum)

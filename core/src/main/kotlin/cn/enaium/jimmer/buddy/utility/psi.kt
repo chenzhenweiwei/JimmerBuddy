@@ -954,3 +954,42 @@ private fun isGeneratedSourceFile(virtualFile: VirtualFile): Boolean {
     }
     return false
 }
+
+// Shared by PSI inspections and the isolated annotation proxies.
+fun PsiAnnotationMemberValue.toAny(returnType: Class<*>): Any? {
+    return when (this) {
+        is PsiReferenceExpression -> returnType.enumConstants?.firstOrNull { (it as Enum<*>).name == referenceName }
+        is PsiLiteralExpression -> this.value.toString().let {
+            when (returnType.kotlin) {
+                Long::class -> it.toLong()
+                Int::class -> it.toInt()
+                Short::class -> it.toShort()
+                Byte::class -> it.toByte()
+                Boolean::class -> it.toBoolean()
+                else -> it
+            }
+        }
+
+        is PsiArrayInitializerMemberValue -> this.initializers.mapNotNull { it.toAny(returnType) }.let {
+            when (returnType.name) {
+                "[Ljava.lang.String;" -> run {
+                    return it.map { it.toString() }.toTypedArray()
+                }
+            }
+        }
+
+        is PsiClassObjectAccessExpression -> try {
+            try {
+                Class.forName(this.type.canonicalText.subMiddle("<", ">"), false, Thread.currentThread().contextClassLoader)
+            } catch (_: Throwable) {
+                null
+            }
+        } catch (_: Throwable) {
+            null
+        }
+
+        else -> {
+            null
+        }
+    }
+}

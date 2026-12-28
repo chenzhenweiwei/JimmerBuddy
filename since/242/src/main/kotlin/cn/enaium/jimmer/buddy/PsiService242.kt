@@ -20,7 +20,6 @@ import cn.enaium.jimmer.buddy.service.PsiService
 import cn.enaium.jimmer.buddy.utility.*
 import com.intellij.openapi.application.ReadConstraint
 import com.intellij.openapi.project.Project
-import com.intellij.psi.JavaPsiFacade
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.withContext
 import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
@@ -32,11 +31,9 @@ import org.jetbrains.kotlin.analysis.api.types.symbol
 import org.jetbrains.kotlin.descriptors.ClassDescriptor
 import org.jetbrains.kotlin.descriptors.annotations.AnnotationDescriptor
 import org.jetbrains.kotlin.idea.base.psi.typeArguments
-import org.jetbrains.kotlin.idea.base.util.allScope
 import org.jetbrains.kotlin.idea.base.utils.fqname.fqName
 import org.jetbrains.kotlin.idea.caches.resolve.analyze
 import org.jetbrains.kotlin.idea.references.mainReference
-import org.jetbrains.kotlin.idea.stubindex.KotlinFullClassNameIndex
 import org.jetbrains.kotlin.psi.*
 import org.jetbrains.kotlin.resolve.BindingContext
 import org.jetbrains.kotlin.resolve.DescriptorToSourceUtils
@@ -181,26 +178,7 @@ class PsiService242 : PsiService {
             TypedArrayValue::class -> (this.value as? List<*>)?.map { (it as ConstantValue<*>).toAny(project) }
             KClassValue::class -> (this.value as? NormalClass)?.classId?.asSingleFqName()?.asString()?.replace("/", ".")
                 ?.let {
-                    createKSType(
-                        declaration = {
-                            JavaPsiFacade.getInstance(project).findClass(it, project.allScope())?.asKSClassDeclaration()
-                                ?: (KotlinFullClassNameIndex[it, project, project.allScope()].firstOrNull() as? KtClass)?.asKSClassDeclaration()
-                                ?: createKSClassDeclaration(
-                                    qualifiedName = {
-                                        createKSName(it)
-                                    },
-                                    simpleName = {
-                                        createKSName(it.substringAfterLast("."))
-                                    },
-                                    packageName = {
-                                        createKSName(it.substringBeforeLast("."))
-                                    },
-                                    asType = {
-                                        this@createKSType
-                                    }
-                                )
-                        },
-                    )
+                    PsiService.ClassLiteral(it)
                 }
 
             else -> {
@@ -215,26 +193,7 @@ class PsiService242 : PsiService {
             is KaAnnotationValue.ArrayValue -> this.values.map { it.toAny(project) }
             is KaAnnotationValue.ClassLiteralValue -> this.classId?.asSingleFqName()?.asString()?.replace("/", ".")
                 ?.let {
-                    createKSType(
-                        declaration = {
-                            JavaPsiFacade.getInstance(project).findClass(it, project.allScope())?.asKSClassDeclaration()
-                                ?: (KotlinFullClassNameIndex[it, project, project.allScope()].firstOrNull() as? KtClass)?.asKSClassDeclaration()
-                                ?: createKSClassDeclaration(
-                                    qualifiedName = {
-                                        createKSName(it)
-                                    },
-                                    simpleName = {
-                                        createKSName(it.substringAfterLast("."))
-                                    },
-                                    packageName = {
-                                        createKSName(it.substringBeforeLast("."))
-                                    },
-                                    asType = {
-                                        this@createKSType
-                                    }
-                                )
-                        }
-                    )
+                    PsiService.ClassLiteral(it)
                 }
 
             else -> {

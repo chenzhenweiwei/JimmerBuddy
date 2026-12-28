@@ -109,13 +109,13 @@ class ImmutableTree(val project: Project) : JPanel() {
                                                             element.takeIf { it.isEntity() }?.qualifiedName?.let {
                                                                 CommonImmutableTypeCache.getInstance(
                                                                     project
-                                                                ).get(it)
+                                                                ).get(it, element)
                                                             }
                                                         }
 
                                                         is KtClass -> {
                                                             element.takeIf { it.isEntity() }?.fqName?.asString()?.let {
-                                                                CommonImmutableTypeCache.getInstance(project).get(it)
+                                                                CommonImmutableTypeCache.getInstance(project).get(it, element)
                                                             }
                                                         }
 
@@ -212,7 +212,7 @@ class ImmutableTree(val project: Project) : JPanel() {
                             val immutableType = when (val nav = psiClass.navigationElement) {
                                 is KtClass -> ImmutableType(nav.createSmartPointer()).apply {
                                     CommonImmutableTypeCache.getInstance(project)
-                                        .get(qualifiedName)?.props?.forEach { prop ->
+                                        .get(qualifiedName, nav)?.props?.forEach { prop ->
                                             nav.getProperties().find { property -> property.name == prop.name }
                                                 ?.also { property ->
                                                     add(ImmutableProp(property.createSmartPointer(), prop))
@@ -221,7 +221,7 @@ class ImmutableTree(val project: Project) : JPanel() {
                                 }
                                 is PsiClass -> ImmutableType(nav.createSmartPointer()).apply {
                                     CommonImmutableTypeCache.getInstance(project)
-                                        .get(qualifiedName)?.props?.forEach { prop ->
+                                        .get(qualifiedName, nav)?.props?.forEach { prop ->
                                             nav.methods.find { method -> method.name == prop.name }
                                                 ?.also { method ->
                                                     add(ImmutableProp(method.createSmartPointer(), prop))

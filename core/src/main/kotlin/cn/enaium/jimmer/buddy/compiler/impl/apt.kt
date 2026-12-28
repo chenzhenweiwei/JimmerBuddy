@@ -14,9 +14,10 @@
  * limitations under the License.
  */
 
-package cn.enaium.jimmer.buddy.utility
+package cn.enaium.jimmer.buddy.compiler.impl
 
-import cn.enaium.jimmer.buddy.Utility
+import cn.enaium.jimmer.buddy.utility.*
+
 import com.intellij.openapi.project.Project
 import com.intellij.psi.*
 import com.intellij.psi.search.searches.ClassInheritorsSearch
@@ -24,19 +25,9 @@ import com.intellij.psi.util.PsiUtil
 import net.bytebuddy.ByteBuddy
 import net.bytebuddy.description.modifier.Visibility
 import net.bytebuddy.implementation.FixedValue
-import net.bytebuddy.implementation.InvocationHandlerAdapter
-import net.bytebuddy.matcher.ElementMatchers
 import net.bytebuddy.matcher.ElementMatchers.named
-import org.babyfish.jimmer.Formula
-import org.babyfish.jimmer.Immutable
-import org.babyfish.jimmer.Scalar
-import org.babyfish.jimmer.client.Description
-import org.babyfish.jimmer.error.ErrorFamily
-import org.babyfish.jimmer.error.ErrorField
 import org.babyfish.jimmer.jackson.JsonConverter
 import org.babyfish.jimmer.sql.*
-import org.jetbrains.annotations.Nullable
-import org.jetbrains.kotlin.idea.base.util.allScope
 import org.jetbrains.kotlin.psi.psiUtil.getChildrenOfType
 import java.io.ByteArrayOutputStream
 import java.io.OutputStream
@@ -433,15 +424,17 @@ fun Project.psiClassesToApt(
 
                     override fun getTypeElement(name: CharSequence): TypeElement? {
                         return typeElementCaches[name.toString()] ?: JavaPsiFacade.getInstance(this@psiClassesToApt)
-                            .findClass(name.toString(), this@psiClassesToApt.allScope())
+                            .findClass(name.toString(), compilerScope())
                             ?.asTypeElement(typeElementCaches)
-                            // jimmer-apt's Context dereferences getTypeElement(...) of fixed
-                            // types (View/Input/Specification...) without null checks; when the
-                            // project cannot provide them (e.g. an older jimmer version), fall
-                            // back to the plugin classloader, which bundles them
-                            ?: runCatching {
-                                Class.forName(name.toString(), false, Utility::class.java.classLoader)
-                            }.getOrNull()?.let { clazz ->
+                            // Context needs fixed Jimmer types even when PSI cannot resolve them.
+                            // Keep the fallback in the selected compiler's version and class loader.
+                            ?: name.toString().takeIf { it.startsWith("org.babyfish.jimmer.") }?.let {
+                                try {
+                                    Class.forName(it, false, Apt::class.java.classLoader)
+                                } catch (_: ClassNotFoundException) {
+                                    null
+                                }
+                            }?.let { clazz ->
                                 val typeElement: TypeElement = createTypeElement(
                                     getQualifiedName = { createName(clazz.name) },
                                     getSimpleName = { createName(clazz.simpleName.substringAfterLast('.')) },
@@ -535,7 +528,7 @@ fun Project.psiClassesToApt(
                     override fun asElement(t: TypeMirror): Element? {
                         return typeElementCaches[t.toString()]
                             ?: JavaPsiFacade.getInstance(this@psiClassesToApt)
-                                .findClass(t.toString(), this@psiClassesToApt.allScope())
+                                .findClass(t.toString(), compilerScope())
                                 ?.asTypeElement(typeElementCaches)
                     }
 
@@ -563,9 +556,9 @@ fun Project.psiClassesToApt(
                                 } else {
                                     val project = this@psiClassesToApt
                                     val psiClass =
-                                        JavaPsiFacade.getInstance(project).findClass(t2Element, project.allScope())
+                                        JavaPsiFacade.getInstance(project).findClass(t2Element, compilerScope())
                                             ?: return false
-                                    eq = t1Element in ClassInheritorsSearch.search(psiClass, project.allScope(), true)
+                                    eq = t1Element in ClassInheritorsSearch.search(psiClass, compilerScope(), true)
                                         .map { it.qualifiedName }
                                 }
                             }
@@ -742,13 +735,9 @@ fun Project.psiClassesToApt(
                 }
             }
 
-            override fun getSourceVersion(): SourceVersion? {
-                TODO("Not yet implemented")
-            }
+            override fun getSourceVersion() = SourceVersion.latestSupported()
 
-            override fun getLocale(): Locale? {
-                TODO("Not yet implemented")
-            }
+            override fun getLocale() = Locale.ROOT
 
         },
         typeElementCaches.values.toSet(),
@@ -756,67 +745,17 @@ fun Project.psiClassesToApt(
     )
 }
 
-private fun PsiAnnotation.findAnnotation(): Annotation? = when (qualifiedName) {
-    Immutable::class.qualifiedName -> Utility.immutable()
-    Entity::class.qualifiedName -> Utility.entity()
-    MappedSuperclass::class.qualifiedName -> Utility.mappedSuperclass()
-    Embeddable::class.qualifiedName -> Utility.embeddable()
-    ErrorFamily::class.qualifiedName -> Utility.errorFamily()
-    ErrorField::class.qualifiedName -> Utility.errorField()
-    Id::class.qualifiedName -> Utility.id()
-    IdView::class.qualifiedName -> Utility.idView()
-    Key::class.qualifiedName -> Utility.key()
-    Version::class.qualifiedName -> Utility.version()
-    Formula::class.qualifiedName -> Utility.formula()
-    OneToOne::class.qualifiedName -> Utility.oneToOne()
-    OneToMany::class.qualifiedName -> Utility.oneToMany()
-    ManyToOne::class.qualifiedName -> Utility.manyToOne()
-    ManyToMany::class.qualifiedName -> Utility.manyToMany()
-    ManyToManyView::class.qualifiedName -> Utility.manyToManyView()
-    Column::class.qualifiedName -> Utility.column()
-    GeneratedValue::class.qualifiedName -> Utility.generatedValue()
-    JoinColumn::class.qualifiedName -> Utility.joinColumn()
-    JoinTable::class.qualifiedName -> Utility.joinTable()
-    Transient::class.qualifiedName -> Utility._transient()
-    Serialized::class.qualifiedName -> Utility.serialized()
-    LogicalDeleted::class.qualifiedName -> Utility.logicalDeleted()
-    Scalar::class.qualifiedName -> Utility.scalar()
-    Nullable::class.qualifiedName -> Utility.nullable()
-    org.jspecify.annotations.Nullable::class.qualifiedName -> Utility.jspecifyNullable()
-    TypedTuple::class.qualifiedName -> Utility.typedTuple()
-    JsonConverter::class.qualifiedName -> Utility.jsonConverter()
-    Inheritance::class.qualifiedName -> Utility.inheritance()
-    DiscriminatorValue::class.qualifiedName -> Utility.discriminatorValue()
-    Description::class.qualifiedName -> Utility.description()
-    else -> null
-}?.let {
-    ByteBuddy()
-        .redefine(it.javaClass)
-        .modifiers(Visibility.PUBLIC)
-        .name("${it.javaClass.name}_Proxy")
-        .method(ElementMatchers.namedOneOf(*it.javaClass.methods.filter { f ->
-            Any::class.java.methods.any { it.name == f.name }.not() && f.name != "annotationType"
-        }.map { it.name }.toTypedArray())).intercept(
-            InvocationHandlerAdapter.of { proxy, method, args ->
-                this@findAnnotation.findAttributeValue(method.name)?.toAny(method.returnType)
-                    ?.arrayWrapper(method.returnType)
-                    ?: it.javaClass.methods.find { rawMethod -> rawMethod.name == method.name }
-                        ?.also { rawMethod -> rawMethod.isAccessible = true }?.invoke(it)
-            }
-        ).make().load(it.javaClass.classLoader).loaded.getDeclaredConstructor().also {
-            it.isAccessible = true
-        }.newInstance() as Annotation
-} ?: run {
+// Use the annotation interface and defaults from the selected compiler. A
+// bundled implementation may reference members absent in an older version.
+private fun PsiAnnotation.findAnnotation(): Annotation? {
     val qualifiedName = qualifiedName?.takeIf { !it.startsWith("java.") } ?: return null
-
-    // Resolve against the plugin classloader, which sees the bundled jimmer jars;
-    // the PsiAnnotation's own loader cannot, and a proxy implementing the genuine
-    // annotation interface is the only thing callers' casts will accept.
-    val realClass = runCatching {
-        Class.forName(qualifiedName, false, Utility::class.java.classLoader)
-    }.getOrNull()?.takeIf { it.isAnnotation }
+    val realClass = try {
+        Class.forName(qualifiedName, false, Apt::class.java.classLoader).takeIf { it.isAnnotation }
+    } catch (_: ClassNotFoundException) {
+        null
+    }
     if (realClass != null) {
-        return Proxy.newProxyInstance(Utility::class.java.classLoader, arrayOf(realClass)) { proxy, method, args ->
+        return Proxy.newProxyInstance(Apt::class.java.classLoader, arrayOf(realClass)) { proxy, method, args ->
             when {
                 method.declaringClass == Any::class.java -> when (method.name) {
                     "equals" -> proxy === args?.getOrNull(0)
@@ -825,7 +764,7 @@ private fun PsiAnnotation.findAnnotation(): Annotation? = when (qualifiedName) {
                 }
 
                 method.name == "annotationType" -> realClass
-                else -> this@findAnnotation.findAttributeValue(method.name)?.toAny(method.returnType)
+                else -> this@findAnnotation.findDeclaredAttributeValue(method.name)?.toAny(method.returnType)
                     ?.arrayWrapper(method.returnType)
                     ?: method.defaultValue
             }
@@ -864,43 +803,6 @@ private fun PsiAnnotation.findAnnotation(): Annotation? = when (qualifiedName) {
     return forName.getDeclaredConstructor().also {
         it.isAccessible = true
     }.newInstance() as Annotation
-}
-
-fun PsiAnnotationMemberValue.toAny(returnType: Class<*>): Any? {
-    return when (this) {
-        is PsiLiteralExpression -> this.value.toString().let {
-            when (returnType.kotlin) {
-                Long::class -> it.toLong()
-                Int::class -> it.toInt()
-                Short::class -> it.toShort()
-                Byte::class -> it.toByte()
-                Boolean::class -> it.toBoolean()
-                else -> it
-            }
-        }
-
-        is PsiArrayInitializerMemberValue -> this.initializers.mapNotNull { it.toAny(returnType) }.let {
-            when (returnType.name) {
-                "[Ljava.lang.String;" -> run {
-                    return it.map { it.toString() }.toTypedArray()
-                }
-            }
-        }
-
-        is PsiClassObjectAccessExpression -> try {
-            try {
-                Class.forName(this.type.canonicalText.subMiddle("<", ">"))
-            } catch (_: Throwable) {
-                null
-            }
-        } catch (_: Throwable) {
-            null
-        }
-
-        else -> {
-            null
-        }
-    }
 }
 
 fun Any.arrayWrapper(returnType: Class<*>): Any {
@@ -984,7 +886,7 @@ private fun PsiClass.createAnnotationMirror(
             return createDeclaredType(
                 getQualifiedName = { anno.annotationClass.qualifiedName!! },
                 asElement = {
-                    project.findPsiClass(anno.annotationClass.qualifiedName!!)?.asTypeElement(caches)
+                    project.compilerJavaClass(anno.annotationClass.qualifiedName!!)?.asTypeElement(caches)
                         ?: createTypeElement(
                             getQualifiedName = { createName(anno.annotationClass.qualifiedName!!) },
                             getSimpleName = { createName(anno.annotationClass.simpleName!!) },

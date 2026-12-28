@@ -26,7 +26,8 @@ import com.intellij.openapi.externalSystem.model.project.ModuleData
  */
 data class KspData(
     val module: ModuleData,
-    val arguments: Map<String, String>
+    val arguments: Map<String, String>,
+    val processors: Map<String, List<String>>
 ) : AbstractExternalEntityData(module.owner) {
     companion object {
         val KEY = Key.create(KspData::class.java, ProjectKeys.TASK.processingWeight + 1)

@@ -20,5 +20,6 @@ package cn.enaium.jimmer.buddy.extensions.gradle.ksp
  * @author Enaium
  */
 interface KspModel {
+    val processors: Map<String, List<String>>
     val arguments: Map<String, String>
 }

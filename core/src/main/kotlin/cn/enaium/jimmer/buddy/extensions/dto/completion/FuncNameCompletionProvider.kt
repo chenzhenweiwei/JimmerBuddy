@@ -27,8 +27,8 @@ import com.intellij.icons.AllIcons
 import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.psi.util.findParentOfType
 import com.intellij.util.ProcessingContext
-import org.babyfish.jimmer.dto.compiler.Constants
-import org.babyfish.jimmer.dto.compiler.DtoModifier
+import cn.enaium.jimmer.buddy.compiler.compilers
+import cn.enaium.jimmer.buddy.compiler.dtoModifiers
 
 /**
  * @author Enaium
@@ -43,12 +43,16 @@ object FuncNameCompletionProvider : CompletionProvider<CompletionParameters>() {
         val dtoType = parameters.position.findParentOfType<DtoPsiDtoType>()
         val isSpecification = dtoType?.let { type ->
             val textBeforeIdentifier = type.text.substringBefore(type.identifier.text)
-            DtoModifier.entries.any { modifier ->
-                modifier == DtoModifier.SPECIFICATION && textBeforeIdentifier.contains(modifier.name.lowercase())
+            parameters.originalFile.dtoModifiers().any { modifier ->
+                modifier == "specification" && textBeforeIdentifier.contains(modifier)
             }
         } ?: false
         if (isSpecification) {
-            functions.addAll(Constants.QBE_FUNC_NAMES)
+            val file = parameters.originalFile
+            val path = file.virtualFile?.toNioPath() ?: return
+            functions.addAll(file.project.compilers().use(path) { _, adapter ->
+                adapter.specificationFunctions()
+            }.orEmpty())
         } else {
             functions.add("id")
         }

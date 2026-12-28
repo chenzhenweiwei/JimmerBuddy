@@ -57,15 +57,15 @@ class GenerateDDL : AnAction() {
             val commonImmutable = when (sourceFile.extension) {
                 "java" -> {
                     sourceFile.toFile().toPsiFile(project)?.getChildOfType<PsiClass>()
-                        ?.takeIf { it.isImmutable() }?.qualifiedName?.let {
-                            CommonImmutableTypeCache.getInstance(project).get(it)
+                        ?.takeIf { it.isImmutable() }?.let { type ->
+                            type.qualifiedName?.let { CommonImmutableTypeCache.getInstance(project).get(it, type) }
                         }
                 }
 
                 "kt" -> {
                     sourceFile.toFile().toPsiFile(project)?.getChildOfType<KtClass>()?.takeIf { it.isImmutable() }
                         ?.let {
-                            it.fqName?.asString()?.let { qn -> CommonImmutableTypeCache.getInstance(project).get(qn) }
+                            it.fqName?.asString()?.let { qn -> CommonImmutableTypeCache.getInstance(project).get(qn, it) }
                         }
                 }
 

@@ -31,15 +31,31 @@ class KspModelBuilderImpl : AbstractModelBuilderService() {
         project: Project,
         context: ModelBuilderContext
     ): Any? {
-        if (!project.plugins.hasPlugin("com.google.devtools.ksp")) {
-            return null
+        val ksp = project.extensions.findByName("ksp")
+        val arguments = ksp?.let {
+            (it::class.members.find { p -> p.name == "arguments" } as? KProperty1<Any, *>)?.get(it)
+        } as? Map<String, String> ?: emptyMap()
+
+        // Import only Jimmer artifacts from actual processor configurations.
+        // Declaration buckets such as ksp are not necessarily resolvable.
+        val processors = mutableMapOf<String, List<String>>()
+        for (configuration in project.configurations) {
+            val name = configuration.name
+            if (!configuration.isCanBeResolved) continue
+            if (!name.endsWith("annotationProcessor", true) &&
+                !(name.startsWith("ksp") && name.endsWith("ProcessorClasspath"))) continue
+            if (configuration.allDependencies.none { it.group == "org.babyfish.jimmer" }) continue
+            val artifacts = configuration.incoming.artifactView {
+                it.isLenient = true
+                it.componentFilter { id ->
+                    id is org.gradle.api.artifacts.component.ModuleComponentIdentifier &&
+                        id.group == "org.babyfish.jimmer"
+                }
+            }.files.files
+            if (artifacts.isNotEmpty()) processors[name] = artifacts.map { it.absolutePath }
         }
-
-        val ksp = project.extensions.getByName("ksp") ?: return null
-
-        return KspModelImpl((ksp::class.members.find { it.name == "arguments" } as? KProperty1<Any, Map<String, String>>)?.get(
-            ksp
-        ) as Map<String, String>)
+        if (ksp == null && processors.isEmpty()) return null
+        return KspModelImpl(arguments, processors)
     }
 
     override fun canBuild(modelName: String): Boolean {

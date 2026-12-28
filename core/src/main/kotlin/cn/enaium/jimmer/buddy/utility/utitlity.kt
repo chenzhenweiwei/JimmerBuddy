@@ -30,20 +30,16 @@ import com.intellij.openapi.project.modules
 import com.intellij.openapi.roots.OrderEnumerator
 import com.intellij.openapi.util.Computable
 import com.intellij.openapi.util.Condition
-import com.intellij.openapi.vfs.readText
 import com.intellij.patterns.PatternCondition
 import com.intellij.patterns.PsiElementPattern
 import com.intellij.psi.JavaPsiFacade
 import com.intellij.psi.PsiClass
 import com.intellij.psi.PsiElement
-import com.intellij.psi.PsiManager
 import com.intellij.util.ProcessingContext
 import com.squareup.javapoet.TypeName
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.babyfish.jimmer.Scalar
-import org.babyfish.jimmer.dto.compiler.DtoFile
-import org.babyfish.jimmer.dto.compiler.DtoSource
 import org.babyfish.jimmer.sql.ManyToMany
 import org.babyfish.jimmer.sql.ManyToOne
 import org.babyfish.jimmer.sql.OneToMany
@@ -53,21 +49,17 @@ import org.intellij.markdown.html.HtmlGenerator
 import org.intellij.markdown.parser.MarkdownParser
 import org.jetbrains.kotlin.idea.base.util.allScope
 import org.jetbrains.kotlin.idea.codeInsight.postfix.allExpressions
-import org.jetbrains.kotlin.idea.core.util.toVirtualFile
 import org.jetbrains.kotlin.idea.stubindex.KotlinFullClassNameIndex
 import org.jetbrains.kotlin.idea.util.sourceRoots
 import org.jetbrains.kotlin.psi.KtClass
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.plugins.gradle.util.GradleUtil
 import java.io.File
-import java.io.Reader
 import java.nio.file.Path
 import java.util.concurrent.Callable
 import java.util.concurrent.CopyOnWriteArraySet
 import kotlin.io.path.exists
 import kotlin.io.path.name
-import kotlin.io.path.readText
-import kotlin.io.path.relativeTo
 
 
 /**
@@ -216,16 +208,16 @@ suspend fun Project.isJavaProject(): Boolean = withContext(Dispatchers.IO) {
         CompilerConfiguration.getInstance(this@isJavaProject)
             .getAnnotationProcessingConfiguration(module).processorPath.split(
                 File.pathSeparator
-            ).any { it.contains("jimmer-apt") }
+            ).any { it.contains("jimmer-apt") } || ReadAction.compute<Boolean, Throwable> {
+                GradleUtil.findGradleModuleData(module)?.children?.any { node ->
+                    (node.data as? KspData)?.processors?.keys?.any { it.endsWith("AnnotationProcessor", true) } == true
+                } == true
+            }
     }
 }
 
 suspend fun Project.isKotlinProject(): Boolean = withContext(Dispatchers.IO) {
     if (isDisposed) {
-        return@withContext false
-    }
-
-    if (isJavaProject()) {
         return@withContext false
     }
 
@@ -235,16 +227,6 @@ suspend fun Project.isKotlinProject(): Boolean = withContext(Dispatchers.IO) {
                 ModuleManager.getInstance(
                     this@isKotlinProject
                 ).modules.any { it.sourceRoots.find { it.name == "kotlin" } != null }
-    }
-}
-
-suspend fun Project.isAndroidProject(): Boolean = withContext(Dispatchers.IO) {
-    if (isDisposed) {
-        return@withContext false
-    }
-
-    return@withContext this@isAndroidProject.modules.any {
-        GradleUtil.getGradleBuildScriptSource(it)?.readText()?.contains("android {") == true
     }
 }
 
@@ -264,18 +246,6 @@ val toManyAnnotations = listOfNotNull(OneToMany::class.qualifiedName, ManyToMany
 val toOneAnnotations = listOfNotNull(OneToOne::class.qualifiedName, ManyToOne::class.qualifiedName)
 
 val mappedByAnnotations = toManyAnnotations + listOfNotNull(OneToOne::class.qualifiedName)
-
-fun getKspOptions(project: Project): Map<String, String> {
-    ModuleManager.getInstance(project).modules.forEach {
-        val data =
-            GradleUtil.findGradleModuleData(it)?.children?.find { it.key == KspData.KEY }?.data as? KspData
-        if (data != null) {
-            val options = data.arguments
-            return options
-        }
-    }
-    return emptyMap()
-}
 
 fun TypeName.simplify(): String {
     return this.toString().simplifyTypeName()
@@ -349,26 +319,6 @@ fun Project.findPsiClass(name: String): PsiClass? {
 
 fun Project.findKtClass(name: String): KtClass? {
     return KotlinFullClassNameIndex[name, this, this.allScope()].firstOrNull() as? KtClass
-}
-
-fun Project.toDtoFile(projectDir: Path, path: Path): DtoFile {
-    return DtoFile(
-        object : DtoSource {
-            override fun getName(): String {
-                return path.name
-            }
-
-            override fun openReader(): Reader {
-                return path.toFile().toVirtualFile()
-                    ?.let { PsiManager.getInstance(this@toDtoFile).findFile(it)?.text?.reader() }
-                    ?: path.readText().reader()
-            }
-        },
-        projectDir.name,
-        path.parent.relativeTo(projectDir).joinToString("/"),
-        emptyList(),
-        path.name
-    )
 }
 
 val jimmerAnnotationPrefix: String = Scalar::class.java.packageName

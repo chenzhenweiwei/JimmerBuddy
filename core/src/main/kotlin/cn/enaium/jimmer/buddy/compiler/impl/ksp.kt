@@ -14,7 +14,9 @@
  * limitations under the License.
  */
 
-package cn.enaium.jimmer.buddy.utility
+package cn.enaium.jimmer.buddy.compiler.impl
+
+import cn.enaium.jimmer.buddy.utility.*
 
 import cn.enaium.jimmer.buddy.service.PsiService
 import com.google.devtools.ksp.KspExperimental
@@ -24,7 +26,6 @@ import com.intellij.openapi.project.Project
 import com.intellij.psi.PsiClass
 import com.intellij.psi.util.PsiUtil
 import org.babyfish.jimmer.dto.compiler.DtoModifier
-import org.babyfish.jimmer.ksp.Context
 import org.babyfish.jimmer.ksp.JimmerProcessor
 import org.babyfish.jimmer.ksp.util.fastResolve
 import org.jetbrains.kotlin.psi.KtClass
@@ -35,8 +36,6 @@ import org.jetbrains.kotlin.psi.psiUtil.getChildrenOfType
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.OutputStream
-import kotlin.reflect.full.declaredMemberProperties
-import kotlin.reflect.jvm.isAccessible
 
 /**
  * @author Enaium
@@ -105,8 +104,8 @@ fun PsiClass.asKSClassDeclaration(caches: Cache = mutableMapOf()): KSClassDeclar
                             resolve = {
                                 createKSType(
                                     declaration = {
-                                        project.findKtClass(fqName)?.asKSClassDeclaration(caches)
-                                            ?: project.findPsiClass(fqName)?.asKSClassDeclaration(caches)
+                                        project.compilerKtClass(fqName)?.asKSClassDeclaration(caches)
+                                            ?: project.compilerJavaClass(fqName)?.asKSClassDeclaration(caches)
                                             ?: createKSClassDeclaration(
                                                 classKind = { ClassKind.ANNOTATION_CLASS },
                                                 qualifiedName = { createKSName(fqName) },
@@ -149,8 +148,8 @@ fun PsiService.Annotation.asKSAnnotation(caches: Cache = mutableMapOf()): KSAnno
             resolve = {
                 createKSType(
                     declaration = {
-                        project.findKtClass(fqName)?.asKSClassDeclaration(caches)
-                            ?: project.findPsiClass(fqName)?.asKSClassDeclaration(caches)
+                        project.compilerKtClass(fqName)?.asKSClassDeclaration(caches)
+                            ?: project.compilerJavaClass(fqName)?.asKSClassDeclaration(caches)
                             ?: createKSClassDeclaration(
                                 classKind = { ClassKind.ANNOTATION_CLASS },
                                 qualifiedName = { createKSName(fqName) },
@@ -162,9 +161,27 @@ fun PsiService.Annotation.asKSAnnotation(caches: Cache = mutableMapOf()): KSAnno
             createKSName(fqName.substringAfterLast("."))
         }, arguments = {
             this.arguments.map { argument ->
-                createKSValueArgument(name = { createKSName(argument.name) }, value = { argument.value })
+                createKSValueArgument(name = { createKSName(argument.name) }, value = { project.symbolValue(argument.value, caches) })
             }
         })
+}
+
+// Resolve class-valued annotation arguments in the same scope as the referring type.
+private fun Project.symbolValue(value: Any?, caches: Cache): Any? = when (value) {
+    is List<*> -> value.map { symbolValue(it, caches) }
+    is PsiService.ClassLiteral -> createKSType(
+        declaration = {
+            compilerKtClass(value.name)?.asKSClassDeclaration(caches)
+                ?: compilerJavaClass(value.name)?.asKSClassDeclaration(caches)
+                ?: createKSClassDeclaration(
+                    qualifiedName = { createKSName(value.name) },
+                    simpleName = { createKSName(value.name.substringAfterLast(".")) },
+                    packageName = { createKSName(value.name.substringBeforeLast(".")) },
+                    asType = { this@createKSType }
+                )
+        }
+    )
+    else -> value
 }
 
 private fun PsiClass.qualifiedName(): String? {
@@ -400,7 +417,7 @@ data class Ksp(
 )
 
 fun Project.ktClassesToKsp(
-    ktClasses: Set<KtClass>
+    ktClasses: Set<KtClass>, options: Map<String, String>
 ): Ksp {
     val ksFiles = mutableListOf<KSFile>()
     val ksClassDeclarationCaches = mutableMapOf<String, KSClassDeclaration>()
@@ -425,7 +442,7 @@ fun Project.ktClassesToKsp(
             caches = ksClassDeclarationCaches, newFiles = ksFiles.asSequence()
         ),
         environment = SymbolProcessorEnvironment(
-            mapOf("jimmer.buddy.ignoreResourceGeneration" to "true"),
+            options + mapOf("jimmer.buddy.ignoreResourceGeneration" to "true"),
             KotlinVersion.CURRENT,
             object : CodeGenerator {
                 override val generatedFile: Collection<File>
@@ -592,10 +609,10 @@ private fun Project.createResolver(
                 else -> caches[name.asString()]
             } ?: run {
                 var cd =
-                    (findKtClass(name.asString()))?.asKSClassDeclaration(caches.toMutableMap())
+                    (compilerKtClass(name.asString()))?.asKSClassDeclaration(caches.toMutableMap())
 
                 if (cd == null) {
-                    cd = findPsiClass(name.asString())?.asKSClassDeclaration(caches.toMutableMap())
+                    cd = compilerJavaClass(name.asString())?.asKSClassDeclaration(caches.toMutableMap())
                 }
 
                 cd
@@ -1297,55 +1314,23 @@ private fun createKSTypeParameter(
     }
 }
 
-@Suppress("UNCHECKED_CAST")
-fun createKspOption(
-    options: Map<String, String>, context: Context, codeGenerator: CodeGenerator
-): KspOption {
-    val jimmerProcessor =
-        JimmerProcessor(SymbolProcessorEnvironment(options, KotlinVersion.CURRENT, codeGenerator, object : KSPLogger {
-            override fun error(message: String, symbol: KSNode?) {
-            }
+// Resolve only the properties used by the adapter, once per isolated runtime.
+// Reuse the same environment for metadata, processor options and generated files.
+class KspOptions(environment: SymbolProcessorEnvironment) {
+    private val processor = JimmerProcessor(environment)
+    val isModuleRequired get() = module.getBoolean(processor)
+    val defaultNullableInputModifier get() = modifier.get(processor) as DtoModifier
+    val checkedException get() = checked.getBoolean(processor)
+    val mutable get() = dtoMutable.getBoolean(processor)
+    @Suppress("UNCHECKED_CAST")
+    val excludedUserAnnotationPrefixes get() = excluded.get(processor) as List<String>
 
-            override fun exception(e: Throwable) {
-            }
-
-            override fun info(message: String, symbol: KSNode?) {
-            }
-
-            override fun logging(message: String, symbol: KSNode?) {
-            }
-
-            override fun warn(message: String, symbol: KSNode?) {
-            }
-        }))
-
-    val jimmerProcessorClass = JimmerProcessor::class
-    return KspOption(
-        context,
-        jimmerProcessorClass.declaredMemberProperties.find { it.name == "isModuleRequired" }!!
-            .also { it.isAccessible = true }.get(jimmerProcessor) as Boolean,
-        jimmerProcessorClass.declaredMemberProperties.find { it.name == "dtoDirs" }!!.also { it.isAccessible = true }
-            .get(jimmerProcessor) as Collection<String>,
-        jimmerProcessorClass.declaredMemberProperties.find { it.name == "dtoTestDirs" }!!
-            .also { it.isAccessible = true }.get(jimmerProcessor) as Collection<String>,
-        jimmerProcessorClass.declaredMemberProperties.find { it.name == "defaultNullableInputModifier" }!!
-            .also { it.isAccessible = true }.get(jimmerProcessor) as DtoModifier,
-        jimmerProcessorClass.declaredMemberProperties.find { it.name == "checkedException" }!!
-            .also { it.isAccessible = true }.get(jimmerProcessor) as Boolean,
-        jimmerProcessorClass.declaredMemberProperties.find { it.name == "dtoMutable" }!!.also { it.isAccessible = true }
-            .get(jimmerProcessor) as Boolean,
-        jimmerProcessorClass.declaredMemberProperties.find { it.name == "excludedUserAnnotationPrefixes" }!!
-            .also { it.isAccessible = true }.get(jimmerProcessor) as List<String>
-    )
+    companion object {
+        private fun field(name: String) = JimmerProcessor::class.java.getDeclaredField(name).apply { isAccessible = true }
+        private val module = field("isModuleRequired")
+        private val modifier = field("defaultNullableInputModifier")
+        private val checked = field("checkedException")
+        private val dtoMutable = field("dtoMutable")
+        private val excluded = field("excludedUserAnnotationPrefixes")
+    }
 }
-
-data class KspOption(
-    val context: Context,
-    val isModuleRequired: Boolean,
-    val dtoDirs: Collection<String>,
-    val dtoTestDirs: Collection<String>,
-    val defaultNullableInputModifier: DtoModifier,
-    val checkedException: Boolean,
-    val mutable: Boolean,
-    val excludedUserAnnotationPrefixes: List<String>
-)

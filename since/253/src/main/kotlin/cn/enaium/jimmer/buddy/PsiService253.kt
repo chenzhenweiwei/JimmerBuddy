@@ -17,13 +17,8 @@
 package cn.enaium.jimmer.buddy
 
 import cn.enaium.jimmer.buddy.service.PsiService
-import cn.enaium.jimmer.buddy.utility.asKSClassDeclaration
-import cn.enaium.jimmer.buddy.utility.createKSClassDeclaration
-import cn.enaium.jimmer.buddy.utility.createKSName
-import cn.enaium.jimmer.buddy.utility.createKSType
 import com.intellij.openapi.application.ReadConstraint
 import com.intellij.openapi.project.Project
-import com.intellij.psi.JavaPsiFacade
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.withContext
 import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
@@ -33,8 +28,6 @@ import org.jetbrains.kotlin.analysis.api.base.KaConstantValue
 import org.jetbrains.kotlin.analysis.api.types.KaFunctionType
 import org.jetbrains.kotlin.analysis.api.types.symbol
 import org.jetbrains.kotlin.idea.base.psi.typeArguments
-import org.jetbrains.kotlin.idea.base.util.allScope
-import org.jetbrains.kotlin.idea.stubindex.KotlinFullClassNameIndex
 import org.jetbrains.kotlin.psi.*
 import java.util.concurrent.Executor
 import kotlin.coroutines.CoroutineContext
@@ -105,26 +98,7 @@ class PsiService253 : PsiService {
             is KaAnnotationValue.ArrayValue -> this.values.map { it.toAny(project) }
             is KaAnnotationValue.ClassLiteralValue -> this.classId?.asSingleFqName()?.asString()?.replace("/", ".")
                 ?.let {
-                    createKSType(
-                        declaration = {
-                            JavaPsiFacade.getInstance(project).findClass(it, project.allScope())?.asKSClassDeclaration()
-                                ?: (KotlinFullClassNameIndex[it, project, project.allScope()].firstOrNull() as? KtClass)?.asKSClassDeclaration()
-                                ?: createKSClassDeclaration(
-                                    qualifiedName = {
-                                        createKSName(it)
-                                    },
-                                    simpleName = {
-                                        createKSName(it.substringAfterLast("."))
-                                    },
-                                    packageName = {
-                                        createKSName(it.substringBeforeLast("."))
-                                    },
-                                    asType = {
-                                        this@createKSType
-                                    }
-                                )
-                        }
-                    )
+                    PsiService.ClassLiteral(it)
                 }
 
             else -> {

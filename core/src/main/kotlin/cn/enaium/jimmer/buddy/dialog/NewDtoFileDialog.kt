@@ -104,7 +104,7 @@ class NewDtoFileDialog(
                     addToCenter(
                         ImmutablePropsChoosePanel(
                             project,
-                            CommonImmutableTypeCache.getInstance(project).get(it.fqName?.asString() ?: return@also)
+                            CommonImmutableTypeCache.getInstance(project).get(it.fqName?.asString() ?: return@also, it)
                                 ?: return@also,
                             properties
                         )
@@ -115,7 +115,7 @@ class NewDtoFileDialog(
                     addToCenter(
                         ImmutablePropsChoosePanel(
                             project,
-                            CommonImmutableTypeCache.getInstance(project).get(it.qualifiedName ?: return@also)
+                            CommonImmutableTypeCache.getInstance(project).get(it.qualifiedName ?: return@also, it)
                                 ?: return@also,
                             properties
                         )

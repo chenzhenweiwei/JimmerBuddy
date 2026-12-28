@@ -24,7 +24,7 @@ import com.intellij.codeInsight.lookup.LookupElementBuilder
 import com.intellij.icons.AllIcons
 import com.intellij.psi.util.findParentOfType
 import com.intellij.util.ProcessingContext
-import org.babyfish.jimmer.dto.compiler.DtoModifier
+import cn.enaium.jimmer.buddy.compiler.dtoModifiers
 
 /**
  * @author Enaium
@@ -38,8 +38,8 @@ object ConfigNameCompletionProvider : CompletionProvider<CompletionParameters>()
         val dtoType = parameters.position.findParentOfType<DtoPsiDtoType>()
         if (dtoType != null && dtoType.identifier != null) {
             val textBeforeIdentifier = dtoType.text.substringBefore(dtoType.identifier.text)
-            val hasModifier = DtoModifier.entries.any { modifier ->
-                textBeforeIdentifier.contains(modifier.name.lowercase())
+            val hasModifier = parameters.originalFile.dtoModifiers().any { modifier ->
+                textBeforeIdentifier.contains(modifier)
             }
             if (hasModifier) return
         }

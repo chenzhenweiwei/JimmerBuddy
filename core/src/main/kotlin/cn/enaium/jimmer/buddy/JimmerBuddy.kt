@@ -23,52 +23,28 @@ import cn.enaium.jimmer.buddy.service.PsiService
 import cn.enaium.jimmer.buddy.service.UiService
 import cn.enaium.jimmer.buddy.storage.JimmerBuddySetting
 import cn.enaium.jimmer.buddy.utility.*
-import com.google.devtools.ksp.getClassDeclarationByName
-import com.intellij.compiler.CompilerConfiguration
+import cn.enaium.jimmer.buddy.compiler.*
+import com.intellij.openapi.application.EDT
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.command.WriteCommandAction
-import com.intellij.openapi.diagnostic.ControlFlowException
 import com.intellij.openapi.editor.Document
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.observable.properties.GraphProperty
 import com.intellij.openapi.progress.withBackgroundProgress
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.project.modules
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.Key
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VfsUtil
 import com.intellij.openapi.vfs.findPsiFile
-import com.intellij.psi.PsiClass
 import com.intellij.psi.PsiDocumentManager
 import com.intellij.util.indexing.ID
 import kotlinx.coroutines.*
-import org.babyfish.jimmer.apt.client.DocMetadata
-import org.babyfish.jimmer.apt.createAptOption
-import org.babyfish.jimmer.apt.dto.AptDtoCompiler
-import org.babyfish.jimmer.apt.dto.DtoGenerator
-import org.babyfish.jimmer.apt.entry.EntryProcessor
-import org.babyfish.jimmer.apt.error.ErrorProcessor
-import org.babyfish.jimmer.apt.immutable.ImmutableProcessor
-import org.babyfish.jimmer.apt.immutable.meta.ImmutableType
-import org.babyfish.jimmer.apt.tuple.TypedTupleProcessor
-import org.babyfish.jimmer.dto.compiler.Anno.EnumValue
-import org.babyfish.jimmer.ksp.Context
-import org.babyfish.jimmer.ksp.KspDtoCompiler
-import org.jetbrains.kotlin.idea.core.util.toPsiFile
 import org.jetbrains.kotlin.idea.core.util.toVirtualFile
-import org.jetbrains.kotlin.psi.KtClass
-import org.jetbrains.kotlin.psi.psiUtil.getChildOfType
-import java.lang.reflect.InvocationTargetException
-import java.lang.reflect.Method
 import java.nio.file.Path
 import java.util.*
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ConcurrentLinkedQueue
-import javax.annotation.processing.RoundEnvironment
-import javax.lang.model.element.Element
-import javax.lang.model.element.TypeElement
 import kotlin.io.path.*
 
 
@@ -94,7 +70,6 @@ object JimmerBuddy {
 
     const val INFO_GROUP_ID = "JimmerBuddy.NotificationGroup"
 
-    val DEQ = DelayedExecutionQueue()
 
     object Services {
         val PSI: PsiService = ServiceLoader.load(PsiService::class.java, JimmerBuddy::class.java.classLoader).first()
@@ -185,14 +160,16 @@ object JimmerBuddy {
 
     class Workspace(val project: Project) : Disposable {
 
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val queue = DelayedExecutionQueue(scope)
         val log = Log(project)
         var init = false
         var isJimmerProject = false
         var isJavaProject = false
         var isKotlinProject = false
-        var isAndroidProject = false
 
         override fun dispose() {
+            scope.cancel()
             workspaces.remove(project, this)
             log.dispose()
         }
@@ -201,49 +178,25 @@ object JimmerBuddy {
             if (init) return
             if (project.isDumb()) return
             init = true
-            CoroutineScope(Dispatchers.Default).launch {
+            scope.launch {
                 isJimmerProject = project.isJimmerProject()
                 if (!isJimmerProject) {
                     return@launch
                 }
-                val projects = project.findProjects()
+                val projects = project.readActionSmartCoroutine { project.findProjects() }
                 log.info("Project ${project.name} is initializing")
                 isJavaProject = project.isJavaProject()
                 isKotlinProject = project.isKotlinProject()
-                isAndroidProject = project.isAndroidProject()
 
-                if (isJavaProject) {
-                    val generateProject = GenerateProject.generate(
-                        projects,
-                        GenerateProject.SourceRootType.JAVA
+                if (enable) {
+                    if (isJavaProject) sourcesProcessJava(
+                        GenerateProject.generate(projects, GenerateProject.SourceRootType.JAVA)
                     )
-                    if (enable) {
-                        sourcesProcessJava(generateProject)
-                        dtoProcessJava(
-                            GenerateProject.generate(
-                                projects,
-                                GenerateProject.SourceRootType.DTO
-                            )
-                        )
-                    }
-                } else if (isKotlinProject) {
-                    if (enable) {
-                        sourcesProcessKotlin(
-                            GenerateProject.generate(
-                                projects,
-                                listOf(
-                                    GenerateProject.SourceRootType.KOTLIN,
-                                    GenerateProject.SourceRootType.JAVA_KOTLIN
-                                )
-                            )
-                        )
-                        dtoProcessKotlin(
-                            GenerateProject.generate(
-                                projects,
-                                GenerateProject.SourceRootType.DTO
-                            )
-                        )
-                    }
+                    if (isKotlinProject) sourcesProcessKotlin(
+                        GenerateProject.generate(projects, listOf(GenerateProject.SourceRootType.KOTLIN,
+                            GenerateProject.SourceRootType.JAVA_KOTLIN))
+                    )
+                    dtoProcess(GenerateProject.generate(projects, GenerateProject.SourceRootType.DTO))
                 }
                 log.info("Project ${project.name} is initialized")
                 CommonImmutableTypeCache.getInstance(project).initialize()
@@ -259,10 +212,15 @@ object JimmerBuddy {
             init = false
         }
 
-        private fun getGeneratedDir(project: Project, projectDir: Path, src: String): Path? {
-            if (isJavaProject) {
+        private fun getGeneratedDir(projectDir: Path, src: String, backend: Backend): Path? {
+            // Android and plain JVM modules may share a single IDEA project.
+            val isAndroidProject = listOf("build.gradle.kts", "build.gradle").any { name ->
+                val script = projectDir.resolve(name)
+                script.isRegularFile() && script.readText().contains("android {")
+            }
+            if (backend == Backend.APT) {
                 return if (isMavenProject(projectDir)) {
-                    projectDir.resolve("target/generated-sources/annotations")
+                    projectDir.resolve(if (src == "test") "target/generated-test-sources/test-annotations" else "target/generated-sources/annotations")
                 } else if (isGradleProject(projectDir)) {
                     if (isAndroidProject) {
                         projectDir.resolve("build/generated/ap_generated_sources/debug/out")
@@ -272,7 +230,7 @@ object JimmerBuddy {
                 } else {
                     null
                 }
-            } else if (isKotlinProject) {
+            } else if (backend == Backend.KSP) {
                 return if (isGradleProject(projectDir)) {
                     if (isAndroidProject) {
                         projectDir.resolve("build/generated/ksp/debug/kotlin")
@@ -294,7 +252,8 @@ object JimmerBuddy {
             val upToDateFiles = mutableListOf<String>()
             sources.forEach { (source, basePath) ->
                 val path = basePath.resolve(source.packageName.replace(".", "/"))
-                    .resolve("${source.fileName}.${source.extensionName}")
+                    .resolve("${source.fileName}.${source.extensionName}").normalize()
+                require(path.startsWith(basePath))
                 if (path.toFile().exists()) {
                     val document = ReadAction.compute<Document?, Throwable> {
                         val virtualFile = LocalFileSystem.getInstance().findFileByPath(path.toString())
@@ -329,7 +288,7 @@ object JimmerBuddy {
         fun asyncRefresh(files: List<Path>) {
             files.isEmpty() && return
             project.runWhenSmart {
-                CoroutineScope(Dispatchers.IO).launch {
+                scope.launch(Dispatchers.IO) {
                     VfsUtil.markDirtyAndRefresh(true, true, true, *files.map { it.toFile() }.toTypedArray())
                 }
                 invokeLater {
@@ -338,381 +297,51 @@ object JimmerBuddy {
             }
         }
 
-        private fun createRoundEnvironment(
-            rootElements: Set<Element>,
-        ): RoundEnvironment {
-            return object : RoundEnvironment {
-                override fun processingOver(): Boolean {
-                    TODO("Not yet implemented")
-                }
+        suspend fun sourcesProcessJava(projects: Set<GenerateProject>) = process(projects, Backend.APT)
+        suspend fun sourcesProcessKotlin(projects: Set<GenerateProject>) = process(projects, Backend.KSP)
+        suspend fun dtoProcess(projects: Set<GenerateProject>, name: String? = null) = process(projects, null, name)
 
-                override fun errorRaised(): Boolean {
-                    TODO("Not yet implemented")
-                }
+        private data class Batch(
+            val target: CompilerTarget,
+            val inputs: Map<Path, Long>,
+            val outputs: List<Source>
+        )
 
-                override fun getRootElements(): Set<Element> {
-                    return rootElements
-                }
+        private fun input(path: Path) = path.toFile().toVirtualFile()?.findPsiFile(project)
 
-                override fun getElementsAnnotatedWith(a: TypeElement): Set<Element> {
-                    TODO("Not yet implemented")
-                }
-
-                override fun getElementsAnnotatedWith(a: Class<out Annotation>): Set<Element> {
-                    return rootElements.filter { it.getAnnotation(a as Class<Annotation>) != null }
-                        .toSet()
-                }
-            }
-        }
-
-        suspend fun sourcesProcessJava(projects: Set<GenerateProject>) {
-            withBackgroundProgress(project, "Processing Java Source") {
-                val needRefresh = ConcurrentLinkedQueue<Pair<Source, Path>>()
-
-                supervisorScope {
-                    projects.forEach { (projectDir, sourceFiles, src) ->
-                        sourceFiles.isEmpty() && return@forEach
-
-                        val job = launch {
-                            val refreshItems = project.readActionSmartCoroutine {
-                                val psiCaches = mutableSetOf<PsiClass>()
-                                sourceFiles.forEach { sourceFile ->
-                                    val psiFile =
-                                        sourceFile.toFile().toVirtualFile()?.findPsiFile(project)
-                                            ?: return@forEach
-                                    psiFile.getChildOfType<PsiClass>()?.takeIf { it.hasJimmerAnnotation() }
-                                        ?.also { psiCaches.add(it) }
-                                }
-
-                                if (psiCaches.isEmpty()) {
-                                    return@readActionSmartCoroutine emptyList()
-                                }
-
-                                val generatedDir =
-                                    getGeneratedDir(project, projectDir, src)
-                                        ?: return@readActionSmartCoroutine emptyList()
-
-                                val (pe, rootElements, sources) = project.psiClassesToApt(psiCaches)
-                                val currentModule = project.modules.find { it.name.endsWith(".$src") }
-                                val aptOptions = currentModule?.let { module ->
-                                    CompilerConfiguration.getInstance(project)
-                                        .getAnnotationProcessingConfiguration(module).processorOptions
-                                } ?: emptyMap()
-
-                                log.info("SourcesProcessJava Project:${projectDir.name}:${src} APTOptions:${aptOptions}")
-
-                                val option = createAptOption(
-                                    aptOptions,
-                                    pe.elementUtils,
-                                    pe.typeUtils,
-                                    pe.filer
-                                )
-                                val roundEnv = createRoundEnvironment(rootElements)
-
-                                try {
-                                    val immutableProcessor = ImmutableProcessor(option.context, pe.messager)
-                                    val immutableTypeElements = try {
-                                        ImmutableProcessor::class.java.getDeclaredMethod(
-                                            "parseImmutableTypes",
-                                            RoundEnvironment::class.java
-                                        )
-                                    } catch (_: Throwable) {
-                                        null
-                                    }?.let {
-                                        it.isAccessible = true
-                                        @Suppress("UNCHECKED_CAST")
-                                        it.invokeWithCatch(
-                                            immutableProcessor,
-                                            roundEnv
-                                        ) as Map<TypeElement, ImmutableType>
-                                    } ?: emptyMap()
-
-                                    val qualifiedNames: Set<String> = psiCaches
-                                        .mapNotNullTo(mutableSetOf()) { it.qualifiedName }
-
-                                    ImmutableProcessor::class.java.declaredMethods.find { it.name == "generateJimmerTypes" }
-                                        ?.also {
-                                            it.isAccessible = true
-                                            it.invokeWithCatch(
-                                                immutableProcessor,
-                                                immutableTypeElements.filter { ite ->
-                                                    ite.value.qualifiedName in qualifiedNames
-                                                })
-                                        }
-
-                                    EntryProcessor(option.context, immutableTypeElements.keys).process()
-                                    ErrorProcessor(option.context, option.checkedException).process(roundEnv)
-                                    TypedTupleProcessor(
-                                        option.context,
-                                        psiCaches.filter { it.hasTypedTupleAnnotation() }
-                                            .mapNotNull { it.qualifiedName }.toSet()
-                                    ).process(roundEnv)
-                                    sources.map { it to generatedDir }
-                                } catch (e: Throwable) {
-                                    if (e is ControlFlowException) {
-                                        throw e
-                                    }
-                                    log.error(e)
-                                    emptyList()
-                                }
+        // Resolve one target per source set, including DTO directories outside the source roots.
+        private suspend fun process(projects: Set<GenerateProject>, backend: Backend?, name: String? = null) {
+            withBackgroundProgress(project, "Processing Jimmer ${backend ?: "DTO"}") {
+                for ((dir, files, src) in projects) {
+                    if (files.isEmpty()) continue
+                    val first = files.first()
+                    val batch = project.readActionSmartCoroutine {
+                        project.compilers().use(first, backend) { target, adapter ->
+                            val stamps = files.associateWith { input(it)?.modificationStamp ?: return@use null }
+                            val outputs = if (backend != null) adapter.generate(target, files) else files.flatMap { path ->
+                                val result = adapter.dto(target, path, checkNotNull(input(path)).text, name, false)
+                                result.diagnostic?.let { error("$path:${it.line + 1}: ${it.message}") }
+                                result.sources
                             }
-                            needRefresh.addAll(refreshItems)
+                            Batch(target, stamps, outputs)
                         }
-                        job.invokeOnCompletion { ex ->
-                            if (ex != null && ex !is CancellationException && ex !is ControlFlowException) {
-                                log.error(ex)
-                            }
+                    } ?: continue
+                    if (batch.outputs.isEmpty()) continue
+                    val output = withContext(Dispatchers.IO) {
+                        getGeneratedDir(dir, src, batch.target.backend)
+                    } ?: continue
+                    val job = currentCoroutineContext().job
+                    withContext(Dispatchers.EDT) {
+                        if (!job.isActive || project.isDisposed || project.isDumb()) return@withContext
+                        // Reject stale results after an edit or a build model change, including manual actions.
+                        if (batch.inputs.any { (p, stamp) -> input(p)?.modificationStamp != stamp }) return@withContext
+                        if (com.intellij.openapi.compiler.CompilerManager.getInstance(project).isCompilationActive) return@withContext
+                        project.compilers().use(first, backend) { current, _ ->
+                            if (batch.target == current) asyncRefreshSources(batch.outputs.map { it to output })
                         }
                     }
                 }
-
-                asyncRefreshSources(needRefresh)
             }
-        }
-
-        suspend fun dtoProcessJava(projects: Set<GenerateProject>, name: String? = null) {
-            withBackgroundProgress(project, "Processing Java DTO") {
-                val needRefresh = ConcurrentLinkedQueue<Pair<Source, Path>>()
-
-                supervisorScope {
-                    projects.forEach { (projectDir, sourceFiles, src) ->
-                        if (sourceFiles.isEmpty()) return@forEach
-
-                        val job = launch {
-                            val refreshItems = project.readActionSmartCoroutine {
-                                val results = mutableListOf<Pair<Source, Path>>()
-                                val (pe, rootElements, sources) = project.psiClassesToApt(emptySet())
-                                sourceFiles.forEach { sourceFile ->
-                                    val currentModule = project.modules.find { it.name.endsWith(".$src") }
-                                    val aptOptions = currentModule?.let { module ->
-                                        CompilerConfiguration.getInstance(project)
-                                            .getAnnotationProcessingConfiguration(module).processorOptions
-                                    } ?: emptyMap()
-                                    log.info("DtoProcessJava Project:${projectDir.name}:${src} APTOptions:${aptOptions}")
-                                    val dtoFile = project.toDtoFile(projectDir, sourceFile)
-                                    try {
-                                        val option = createAptOption(
-                                            aptOptions,
-                                            pe.elementUtils,
-                                            pe.typeUtils,
-                                            pe.filer
-                                        )
-                                        val elements = pe.elementUtils
-                                        val compiler =
-                                            AptDtoCompiler(
-                                                dtoFile,
-                                                option.context,
-                                                elements,
-                                                option.defaultNullableInputModifier
-                                            )
-                                        val typeElement: TypeElement =
-                                            elements.getTypeElement(compiler.sourceTypeName) ?: return@forEach
-                                        val compile = compiler.compile(option.context.getImmutableType(typeElement))
-                                        compile.forEach { dtoType ->
-                                            if (name != null && dtoType.name != name) {
-                                                return@forEach
-                                            }
-                                            DtoGenerator(
-                                                option.context,
-                                                DocMetadata(option.context),
-                                                dtoType
-                                            ).generate()
-                                        }
-                                        val generatedDir = getGeneratedDir(project, projectDir, src) ?: return@forEach
-                                        sources.forEach {
-                                            results.add(it to generatedDir)
-                                        }
-                                    } catch (e: Throwable) {
-                                        if (e is ControlFlowException) {
-                                            // java.lang.Throwable: Control-flow exceptions (e.g. this class com.intellij.openapi.application.ReadAction$CannotReadException) should never be logged. Instead, these should have been rethrown if caught.
-                                            throw e
-                                        }
-                                        log.error(e)
-                                    }
-                                }
-                                results
-                            }
-                            needRefresh.addAll(refreshItems)
-                        }
-
-                        job.invokeOnCompletion { ex ->
-                            if (ex != null && ex !is CancellationException && ex !is ControlFlowException) {
-                                log.error(ex)
-                            }
-                        }
-                    }
-                }
-                asyncRefreshSources(needRefresh)
-            }
-        }
-
-        suspend fun sourcesProcessKotlin(projects: Set<GenerateProject>) {
-            withBackgroundProgress(project, "Processing Kotlin Source") {
-                val needRefresh = ConcurrentLinkedQueue<Pair<Source, Path>>()
-
-                supervisorScope {
-                    projects.forEach { (projectDir, sourceFiles, src) ->
-                        if (sourceFiles.isEmpty()) return@forEach
-
-                        val job = launch {
-                            val refreshItems = project.readActionSmartCoroutine {
-                                val results = mutableListOf<Pair<Source, Path>>()
-                                val ktClasses = sourceFiles.mapNotNull { sourceFile ->
-                                    sourceFile.toFile().toPsiFile(project)?.getChildOfType<KtClass>()
-                                        ?.takeIf { it.hasJimmerAnnotation() }
-                                }.toSet()
-                                if (ktClasses.isEmpty()) return@readActionSmartCoroutine emptyList()
-                                val generatedDir =
-                                    getGeneratedDir(project, projectDir, src)
-                                        ?: return@readActionSmartCoroutine emptyList()
-                                val (resolver, environment, sources) = project.ktClassesToKsp(
-                                    ktClasses
-                                )
-                                try {
-                                    val kspOptions = getKspOptions(project)
-
-                                    log.info("SourcesProcessKotlin Project:${projectDir.name}:${src} KSPOptions:${kspOptions}")
-
-                                    val option = createKspOption(
-                                        kspOptions,
-                                        Context(resolver, environment),
-                                        environment.codeGenerator
-                                    )
-                                    org.babyfish.jimmer.ksp.immutable.ImmutableProcessor(
-                                        option.context,
-                                        option.isModuleRequired,
-                                        option.excludedUserAnnotationPrefixes
-                                    )
-                                        .process()
-                                    org.babyfish.jimmer.ksp.error.ErrorProcessor(
-                                        option.context,
-                                        option.checkedException
-                                    )
-                                        .process()
-                                    org.babyfish.jimmer.ksp.tuple.TypedTupleProcessor(option.context, emptyList())
-                                        .process()
-                                    sources.forEach {
-                                        results.add(it to generatedDir)
-                                    }
-                                } catch (e: Throwable) {
-                                    if (e is ControlFlowException) {
-                                        // java.lang.Throwable: Control-flow exceptions (e.g. this class com.intellij.openapi.application.ReadAction$CannotReadException) should never be logged. Instead, these should have been rethrown if caught.
-                                        throw e
-                                    }
-                                    log.error(e)
-                                }
-                                results
-                            }
-
-                            needRefresh.addAll(refreshItems)
-                        }
-
-                        job.invokeOnCompletion { ex ->
-                            if (ex != null && ex !is CancellationException && ex !is ControlFlowException) {
-                                log.error(ex)
-                            }
-                        }
-                    }
-                }
-                asyncRefreshSources(needRefresh)
-            }
-        }
-
-        suspend fun dtoProcessKotlin(projects: Set<GenerateProject>, name: String? = null) {
-            withBackgroundProgress(project, "Processing Kotlin DTO") {
-                val needRefresh = ConcurrentLinkedQueue<Pair<Source, Path>>()
-
-                supervisorScope {
-                    projects.forEach { (projectDir, sourceFiles, src) ->
-                        if (sourceFiles.isEmpty()) return@forEach
-
-                        val job = launch {
-                            val refreshItems = project.readActionSmartCoroutine {
-                                val results = mutableListOf<Pair<Source, Path>>()
-                                val (resolver, environment, sources) = project.ktClassesToKsp(emptySet())
-
-                                val kspOptions = getKspOptions(project)
-
-                                log.info("DtoProcessKotlin Project:${projectDir.name}:${src} KSPOptions:${kspOptions}")
-
-                                val option = createKspOption(
-                                    kspOptions,
-                                    Context(resolver, environment),
-                                    environment.codeGenerator
-                                )
-
-                                sourceFiles.forEach { sourceFile ->
-                                    val dtoFile = project.toDtoFile(projectDir, sourceFile)
-                                    try {
-                                        val compiler =
-                                            KspDtoCompiler(
-                                                dtoFile,
-                                                option.context,
-                                                option.defaultNullableInputModifier
-                                            )
-                                        val classDeclarationByName =
-                                            resolver.getClassDeclarationByName(compiler.sourceTypeName)
-                                                ?: return@forEach
-                                        val immutableType =
-                                            option.context.typeOf(classDeclarationByName)
-                                        option.context.resolve()
-                                        val compile = compiler.compile(immutableType)
-                                        compile.forEach { dtoType ->
-                                            if (name != null && dtoType.name != name) {
-                                                return@forEach
-                                            }
-                                            val mutable = dtoType.annotations.firstOrNull {
-                                                it.qualifiedName == "org.babyfish.jimmer.kt.dto.KotlinDto"
-                                            }?.let {
-                                                val value = it.valueMap["immutability"] as EnumValue
-                                                when (value.constant) {
-                                                    "IMMUTABLE" -> false
-                                                    "MUTABLE" -> true
-                                                    else -> null
-                                                }
-                                            } ?: option.mutable
-
-                                            org.babyfish.jimmer.ksp.dto.DtoGenerator(
-                                                option.context,
-                                                org.babyfish.jimmer.ksp.client.DocMetadata(option.context),
-                                                mutable,
-                                                dtoType,
-                                                option.context.environment.codeGenerator
-                                            ).generate(emptyList())
-                                        }
-                                        val generatedDir = getGeneratedDir(project, projectDir, src) ?: return@forEach
-                                        sources.forEach { source ->
-                                            results.add(source to generatedDir)
-                                        }
-                                    } catch (e: Throwable) {
-                                        if (e is ControlFlowException) {
-                                            throw e
-                                        }
-                                        log.error(e)
-                                    }
-                                }
-                                results
-                            }
-                            needRefresh.addAll(refreshItems)
-                        }
-
-                        job.invokeOnCompletion { ex ->
-                            if (ex != null && ex !is CancellationException && ex !is ControlFlowException) {
-                                log.error(ex)
-                            }
-                        }
-                    }
-                }
-                asyncRefreshSources(needRefresh)
-            }
-        }
-    }
-
-    private fun Method.invokeWithCatch(obj: Any?, vararg args: Any?): Any? {
-        return try {
-            invoke(obj, *args)
-        } catch (e: InvocationTargetException) {
-            throw e.cause ?: e
         }
     }
 }

@@ -58,6 +58,21 @@ A powerful IntelliJ IDEA plugin that brings first-class support for [Project Jim
 
 ---
 
+## Jimmer versions
+
+JimmerBuddy reads each source set's annotation processor path or the imported
+Gradle processor configuration. Reimport Gradle projects after installing or
+updating the plugin. Keep Jimmer libraries and processors at the same version.
+
+In trusted projects, the plugin loads verified Jimmer jars in an isolated
+class loader. The initial checksum list covers 31 Maven Central releases
+from 0.9.119 through 0.12.7. See the [test coverage](verification/README.md)
+for the distinction between Java generation and KSP initialization checks.
+If dependencies conflict, a jar is unverified or a DTO has no unique
+processor, generation is skipped. Check the JimmerBuddy log and use the
+project build to generate sources. Turning off **Use verified Jimmer processors
+from the project** only permits the bundled processor for a matching version.
+
 ## Usage
 
 - **Entity/DTO Generation:**
